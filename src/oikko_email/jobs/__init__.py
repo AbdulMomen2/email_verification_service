@@ -1,0 +1,1 @@
+"""Persistent campaign verification jobs."""

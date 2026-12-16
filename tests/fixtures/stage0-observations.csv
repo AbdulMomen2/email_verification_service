@@ -1,0 +1,6 @@
+case_id,provider,cohort,truth,route,result,latency_ms,cost_usd
+demo-01,custom,controlled,good,demo-a,accepted,20,0.01
+demo-02,custom,controlled,bad,demo-a,accepted,40,0.01
+demo-01,custom,controlled,good,demo-b,unknown,30,0.02
+demo-02,custom,controlled,bad,demo-b,rejected,50,0.02
+demo-03,custom,historical,bad,demo-a,catch_all,80,0.01

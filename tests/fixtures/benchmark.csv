@@ -1,0 +1,13 @@
+email,truth,note
+known@fixture.example.org,good,real mailbox
+jane.doe@fixture.example.org,good,real mailbox
+missing@fixture.example.org,bad,no such user
+nobody@fixture.example.org,bad,no such user
+anyone@catchall.example.org,good,accept-all domain
+ghost@catchall.example.org,bad,accept-all domain
+owner@m365.example.org,good,microsoft-style
+ghost@m365.example.org,bad,microsoft-style
+greylist@fixture.example.org,good,greylisted
+blocked@fixture.example.org,good,policy block
+a@nomx.example.org,bad,null mx
+a@nowhere.example.org,bad,no domain

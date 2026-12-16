@@ -1,0 +1,135 @@
+"""Shared, configured instances of the verifier and finder for API, MCP and workers.
+
+Modes:
+- live: OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM are set → real SMTP probes.
+- fixture: OIKKO_PROBE_FIXTURE=1 → the loopback fixture (demos and tests).
+- offline: neither → every check except the SMTP probe (results end UNKNOWN).
+
+One Pacer is shared by every request and worker thread in the process, so
+per-MX limits and the circuit breaker hold across the whole service.
+"""
+
+import os
+import threading
+from time import monotonic
+
+from oikko_email.finder.engine import Finder
+from oikko_email.finder.learn import MemoryPatternStore
+from oikko_email.finder.web_evidence import WebCollector
+from oikko_email.verification.engine import MemoryCache, Verifier
+from oikko_email.verification.identity import HealthReport, check_health, identity_from_environment
+from oikko_email.verification.pacing import Pacer, PacingSettings
+from oikko_email.verification.routing import make_lookup
+from oikko_email.verification.smtp_fixture import FixtureServer, fixture_lookup
+from oikko_email.verification.smtp_probe import ProbeIdentity, SmtpProber
+
+
+def _truthy(name: str, default: str = "") -> bool:
+    return os.getenv(name, default).strip().lower() in {"1", "true", "yes", "on"}
+
+
+class Services:
+    def __init__(
+        self,
+        store=None,
+        *,
+        identity: ProbeIdentity | None = None,
+        fixture: FixtureServer | None = None,
+        web: bool = True,
+        web_collector: WebCollector | None = None,
+    ) -> None:
+        self.store = store
+        self.identity = identity
+        self.fixture = fixture
+        self.pacer = Pacer(
+            PacingSettings(global_sessions=int(os.getenv("OIKKO_PROBE_CONCURRENCY", "8"))),
+            # The loopback fixture needs no politeness delays.
+            **({"sleeper": lambda _: None} if fixture is not None else {}),
+        )
+        self.web = web_collector if web_collector is not None else (WebCollector() if web else None)
+        self._memory_caches: dict[str, MemoryCache] = {}
+        self._memory_patterns = MemoryPatternStore()
+        self._lock = threading.Lock()
+        self._health: tuple[float, HealthReport] | None = None
+        self._routing = fixture_lookup if fixture else make_lookup()
+
+    @classmethod
+    def from_environment(cls, store=None) -> "Services":
+        fixture = None
+        if _truthy("OIKKO_PROBE_FIXTURE"):
+            from oikko_email.verification.smtp_fixture import start_fixture
+
+            fixture = start_fixture()
+        return cls(
+            store,
+            identity=identity_from_environment(),
+            fixture=fixture,
+            web=_truthy("OIKKO_FINDER_WEB", "1") and fixture is None,
+        )
+
+    @property
+    def mode(self) -> str:
+        if self.fixture is not None:
+            return "fixture"
+        return "live" if self.identity else "offline"
+
+    def _cache(self, tenant: str):
+        if self.store is not None:
+            from oikko_email.saas.verifier_store import PostgresVerifierCache
+
+            return PostgresVerifierCache(self.store, tenant)
+        with self._lock:
+            return self._memory_caches.setdefault(tenant, MemoryCache())
+
+    def _prober(self) -> SmtpProber | None:
+        if self.fixture is not None:
+            return SmtpProber(
+                ProbeIdentity("probe.oikko-probe.com", "verify@oikko-probe.com"),
+                port=self.fixture.port,
+                allow_private=True,
+                connect_timeout=2,
+            )
+        if self.identity is not None:
+            return SmtpProber(self.identity)
+        return None
+
+    def verifier(self, tenant: str) -> Verifier:
+        return Verifier(
+            routing=self._routing,
+            prober=self._prober(),
+            pacer=self.pacer,
+            cache=self._cache(tenant),
+        )
+
+    def finder(self, tenant: str) -> Finder:
+        if self.store is not None:
+            from oikko_email.saas.verifier_store import PostgresPatternStore
+
+            patterns = PostgresPatternStore(self.store)
+        else:
+            patterns = self._memory_patterns
+        return Finder(self.verifier(tenant), patterns=patterns, web=self.web)
+
+    def health(self, max_age_s: float = 60) -> HealthReport:
+        if self.fixture is not None:
+            from oikko_email.verification.identity import Check
+
+            return HealthReport(
+                True,
+                None,
+                (Check("mode", "pass", "Fixture mode: probes go to the built-in test server"),),
+            )
+        with self._lock:
+            if self._health and monotonic() - self._health[0] < max_age_s:
+                return self._health[1]
+        report = check_health(self.identity)
+        with self._lock:
+            self._health = (monotonic(), report)
+        return report
+
+    def usage(self):
+        if self.store is None:
+            return None
+        from oikko_email.saas.verifier_store import UsageMeter
+
+        return UsageMeter(self.store)

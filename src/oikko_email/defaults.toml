@@ -1,0 +1,262 @@
+# Oikko finder and verifier tunables (spec section 14).
+#
+# This file holds every tunable number with its default. To change values on a
+# server, copy the keys you need into another TOML file and point OIKKO_CONFIG at
+# it; that file is merged over these defaults key by key.
+
+region = "ovh-default"  # SEC-4: where data is stored; informational until regions exist
+
+[ranking]
+w_pattern = 0.6
+w_evidence = 0.4
+max_normalisation_penalty = 0.3
+top_k = 3
+
+[inference]
+min_people = 3
+prior_strength_k = 3
+recency_half_life_months = 18
+[inference.source_weights]
+company_site = 1.0
+customer_delivery = 1.0
+customer_list = 1.0
+verified_find = 1.0
+press = 0.9
+third_party = 0.6
+old_document = 0.5
+common_crawl = 0.7
+
+[smtp]
+connect_timeout_s = 10
+banner_timeout_s = 30
+command_timeout_s = 30
+session_timeout_s = 120
+max_rcpt_per_session = 3
+tarpit_threshold_ms = 5000
+control_local_part_length = 14
+
+[retry]
+greylist_first_retry_min = [5, 15]
+greylist_give_up_hours = 24
+mailbox_full_retry_hours = 24
+timeout_retries = 2
+domain_cooloff_min = 60
+
+[pacing]
+global_sessions = 8
+default_domain_sessions_per_min = 1
+breaker_threshold = 5
+breaker_cooldown_min = 30
+rate_limit_backoff_min = 15
+[pacing.provider_overrides]  # sessions per minute per domain
+google = 10
+microsoft365 = 10
+
+[realtime]
+time_budget_s = 8
+
+[catch_all]
+w_pattern = 40
+w_evidence = 30
+w_delivered = 20
+w_employment = 10
+penalty_bounced = 30
+silent_delivery_weight = 0.3
+# CA-3: 85+ -> valid only after calibration (CAL-6). Leave false until a labelled,
+# calibrated set shows the band's bounce rate.
+valid_band_enabled = false
+valid_threshold = 85
+accept_all_threshold = 60
+employment_fresh_days = 90
+
+[cache_ttl_days]
+mx = 7
+catch_all = 14
+pattern_refresh = 30
+valid = 30
+invalid = 90
+risky = 30
+accept_all = 14
+pre_send_revalidate = 7
+
+[calibration]
+isotonic_min_samples = 1000
+drift_alert_points = 3
+refit = "monthly"
+
+[abuse]
+max_invalid_rate_upload = 0.30
+max_suppressed_rate_upload = 0.05
+min_rows_before_check = 200
+daily_rows_per_tenant = 50000
+
+[retention]
+unverified_record_months = 18
+job_data_days = 30
+
+[billing]
+accept_all_billable = false
+
+[waterfall]  # deferred (paid); kept for the contract
+max_providers = 4
+stop_after_same_invalid = 2
+
+[finder]
+company_site_max_pages = 8
+company_site_timeout_s = 5
+likely_pages = [
+  "contact", "contact-us", "about", "about-us", "team", "our-team", "leadership",
+  "management", "staff", "people", "company", "who-we-are", "press", "news", "media",
+  "legal", "imprint", "impressum",
+]
+# PER-4: titles whose holders rarely have a company mailbox.
+frontline_titles = [
+  "driver", "cashier", "warehouse", "forklift", "picker", "packer", "loader",
+  "housekeeper", "housekeeping", "waiter", "waitress", "server", "barista", "cook",
+  "dishwasher", "janitor", "cleaner", "security guard", "store associate",
+  "sales associate", "retail associate", "factory worker", "machine operator",
+  "line worker", "assembler", "laborer", "labourer", "courier", "delivery",
+]
+
+# PAT-2: share of first / flast / first.last / other by company size (Interseller data
+# via Prospeo; 501-1,000 and 5,001-10,000 interpolated). "other" is split evenly.
+[finder.size_priors]
+"1-10" = [0.71, 0.13, 0.10, 0.06]
+"11-50" = [0.42, 0.27, 0.23, 0.08]
+"51-200" = [0.17, 0.42, 0.30, 0.11]
+"201-500" = [0.07, 0.45, 0.35, 0.13]
+"501-1000" = [0.05, 0.40, 0.42, 0.13]
+"1001-5000" = [0.04, 0.35, 0.48, 0.13]
+"5001-10000" = [0.05, 0.28, 0.52, 0.15]
+"10001+" = [0.07, 0.22, 0.56, 0.15]
+
+# PAT-3: multipliers applied to a pattern's prior. Default 1.0.
+[finder.industry_multipliers.tech]
+first = 1.4
+[finder.industry_multipliers.finance]
+"last.first" = 3.0
+[finder.industry_multipliers.legal]
+"last.first" = 3.0
+[finder.country_multipliers.JP]
+"last.first" = 4.0
+lastf = 3.0
+[finder.country_multipliers.KR]
+"last.first" = 4.0
+lastf = 3.0
+
+# DOM-4: provider classes by MX host suffix. The first match wins.
+[[providers.mx]]
+suffix = ".olc.protection.outlook.com"
+provider = "outlook_consumer"
+[[providers.mx]]
+suffix = ".mail.protection.outlook.com"
+provider = "microsoft365"
+[[providers.mx]]
+suffix = ".protection.outlook.com"
+provider = "microsoft365"
+[[providers.mx]]
+suffix = "aspmx.l.google.com"
+provider = "google"
+[[providers.mx]]
+suffix = ".googlemail.com"
+provider = "google"
+[[providers.mx]]
+suffix = ".google.com"
+provider = "google"
+[[providers.mx]]
+suffix = ".yahoodns.net"
+provider = "yahoo"
+[[providers.mx]]
+suffix = ".mail.icloud.com"
+provider = "icloud"
+[[providers.mx]]
+suffix = ".zoho.com"
+provider = "zoho"
+[[providers.mx]]
+suffix = ".zoho.eu"
+provider = "zoho"
+[[providers.mx]]
+suffix = ".zoho.in"
+provider = "zoho"
+[[providers.mx]]
+suffix = ".yandex.net"
+provider = "yandex"
+[[providers.mx]]
+suffix = ".yandex.ru"
+provider = "yandex"
+[[providers.mx]]
+suffix = ".gmx.net"
+provider = "gmx"
+[[providers.mx]]
+suffix = ".web.de"
+provider = "gmx"
+[[providers.mx]]
+suffix = ".protonmail.ch"
+provider = "proton"
+[[providers.mx]]
+suffix = ".messagingengine.com"
+provider = "fastmail"
+[[providers.mx]]
+suffix = ".pphosted.com"
+provider = "proofpoint"
+[[providers.mx]]
+suffix = ".ppe-hosted.com"
+provider = "proofpoint"
+[[providers.mx]]
+suffix = ".mimecast.com"
+provider = "mimecast"
+[[providers.mx]]
+suffix = ".mimecast-offshore.com"
+provider = "mimecast"
+[[providers.mx]]
+suffix = ".mimecast.co.za"
+provider = "mimecast"
+[[providers.mx]]
+suffix = ".barracudanetworks.com"
+provider = "barracuda"
+[[providers.mx]]
+suffix = ".iphmx.com"
+provider = "cisco"
+[[providers.mx]]
+suffix = ".trendmicro.com"
+provider = "trendmicro"
+[[providers.mx]]
+suffix = ".trendmicro.eu"
+provider = "trendmicro"
+[[providers.mx]]
+suffix = ".sophos.com"
+provider = "sophos"
+[[providers.mx]]
+suffix = ".mailcontrol.com"
+provider = "forcepoint"
+[[providers.mx]]
+suffix = ".messagelabs.com"
+provider = "broadcom"
+[[providers.mx]]
+suffix = ".secureserver.net"
+provider = "godaddy"
+[[providers.mx]]
+suffix = ".ionos.com"
+provider = "ionos"
+[[providers.mx]]
+suffix = ".kundenserver.de"
+provider = "ionos"
+[[providers.mx]]
+suffix = ".emailsrvr.com"
+provider = "rackspace"
+[[providers.mx]]
+suffix = ".privateemail.com"
+provider = "namecheap"
+[[providers.mx]]
+suffix = ".ovh.net"
+provider = "ovh"
+
+# PROV-2: canary addresses per provider, re-probed hourly. Fill these on the server
+# (OIKKO_CONFIG file), never in git: known_valid are mailboxes you control,
+# known_invalid are made-up addresses on a domain you control.
+[canaries]
+interval_min = 60
+# [[canaries.set]]
+# provider = "google"
+# known_valid = ["someone@your-domain.example"]
+# known_invalid = ["no-such-person-7q2@your-domain.example"]

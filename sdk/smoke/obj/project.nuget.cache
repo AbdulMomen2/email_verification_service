@@ -1,0 +1,24 @@
+{
+  "version": 2,
+  "dgSpecHash": "RXqr0Zra4tc=",
+  "success": false,
+  "projectFilePath": "/home/momen/oikko_ai/email verification/sdk/smoke/Smoke.csproj",
+  "expectedPackageFiles": [
+    "/home/momen/.nuget/packages/microsoft.netcore.app.ref/8.0.34/microsoft.netcore.app.ref.8.0.34.nupkg.sha512",
+    "/home/momen/.nuget/packages/microsoft.aspnetcore.app.ref/8.0.34/microsoft.aspnetcore.app.ref.8.0.34.nupkg.sha512",
+    "/home/momen/.nuget/packages/microsoft.netcore.app.host.linux-x64/8.0.34/microsoft.netcore.app.host.linux-x64.8.0.34.nupkg.sha512"
+  ],
+  "logs": [
+    {
+      "code": "NU1101",
+      "level": "Error",
+      "message": "Unable to find package Oikko.Verification. No packages exist with this id in source(s): /usr/lib/dotnet/library-packs, nuget.org",
+      "projectPath": "/home/momen/oikko_ai/email verification/sdk/smoke/Smoke.csproj",
+      "filePath": "/home/momen/oikko_ai/email verification/sdk/smoke/Smoke.csproj",
+      "libraryId": "Oikko.Verification",
+      "targetGraphs": [
+        "net8.0"
+      ]
+    }
+  ]
+}

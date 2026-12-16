@@ -1,0 +1,50 @@
+# Architecture
+
+Oikko is one deployable codebase with two independent services, an email verifier and an
+email finder, plus an optional campaign add-on. Each service has its own API, CLI command
+and MCP tools, and list jobs can run either service alone or the finder followed by the verifier.
+
+| Package | Role | May import |
+| --- | --- | --- |
+| `verification/` | Verifier: syntax, domain signals, DNS, provider fingerprint, SMTP probe, verdict, engine | standard library and third-party only |
+| `finder/` | Finder: names, domain resolution, pattern learning, candidates, find engine | `verification` interfaces |
+| `ingest/` | Any-format input and column mapping | nothing in Oikko |
+| `pipeline/` | List jobs: verify, find, or find then verify | all services |
+| `campaigns/` | Optional add-on (`OIKKO_FEATURE_CAMPAIGNS`) | verification evidence |
+
+`tests/test_product_boundaries.py` enforces this import direction.
+
+## Campaign add-on (original design)
+
+| Component | Inputs and outputs | Dependencies and failure handling |
+| --- | --- | --- |
+| CLI | Arguments and input paths to command results and exit status | Compose the workflow at the entry point. Keep I/O errors actionable and omit addresses from diagnostics. |
+| Verification | Parsed addresses to typed syntax, routing, and mailbox evidence | Separate deterministic checks from DNS and verifier adapters. Bound remote work and report inconclusive evidence explicitly. Cache routing by domain and mailbox evidence by address and freshness. |
+| Campaigns | Evidence, suppression matches, and profile to decision and reason codes | Use deterministic rules with no network or file access. Evaluate hard rejects, then profile gates, then score. Version the rules and preserve decision provenance. |
+| Lists | CSV rows and decisions to Target, Review, Rejected, and Full exports | Preserve source rows and isolate row errors. Deduplicate expensive checks separately from output formatting. Test spreadsheet safety and design a lossless machine format. |
+
+## Dependency direction
+
+The CLI will coordinate lists, verification, and campaigns. Campaign rules may
+read typed verification evidence. Verification never imports campaign policy.
+Keep network and storage adapters outside the rules. Introduce the mailbox
+verification interface when an adapter is wired in and use fixtures at that boundary.
+Add a workflow module when the CLI and service share orchestration.
+
+## Stages
+See the [build plan](BUILD_PLAN.md) for implementation slices and acceptance gates.
+
+1. Confirm a verification route by provider using a labeled feasibility set.
+   Record error rates, unknown coverage, latency, cost, and data-handling terms.
+2. Deliver the CLI with typed evidence, versioned rules, and four downloadable
+   CSV outputs. Test parsing, routing and SMTP classification, campaign gates,
+   and export behavior. Report deferred retries in the CLI.
+3. Add an API and a PostgreSQL-backed worker when the CLI contract is stable.
+   Require tenant-scoped reads and writes. Use recoverable leases and idempotent
+   result writes. Reuse fresh evidence and re-evaluate current campaign policies.
+4. Add the thin UI, outcome calibration, and provider-aware throughput tests as
+   the service matures. Measure Target hard-bounce rate alongside Target coverage.
+
+For live verification, separate probe and campaign infrastructure, restrict
+egress, validate DNS destinations before connection, and honor provider limits.
+Keep contact datasets outside the repository and use synthetic test fixtures.

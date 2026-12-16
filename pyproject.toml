@@ -1,0 +1,46 @@
+[project]
+name = "oikko-email"
+version = "0.1.0"
+description = "Oikko AI email intelligence and campaign readiness engine"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "dnspython>=2,<3",
+    "email-validator>=2,<3",
+    "fastapi<1",
+    "httpx<1",
+    "mcp>=1.20,<2",
+    "openpyxl>=3.1,<4",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic>=2,<3",
+    "sqlalchemy>=2.0,<2.1",
+    "uvicorn<1",
+]
+
+[project.scripts]
+oikko-email = "oikko_email.cli:main"
+
+[dependency-groups]
+dev = [
+    "httpx<1",
+    "pytest>=8,<10",
+    "ruff>=0.11,<1",
+]
+
+[build-system]
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/oikko_email"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-config --strict-markers"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
