@@ -43,7 +43,7 @@ def store():
             " TRUNCATE verifier_domains, finder_domain_patterns;"
             " DELETE FROM app_suppressions WHERE tenant LIKE 'svc-%%';"
             " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%';"
-            " TRUNCATE credit_accounts, credit_ledger, credit_emails, credit_holds"
+            " TRUNCATE credit_accounts, credit_ledger, credit_emails, credit_holds, shared_answers"
         )
     return store
 
@@ -330,6 +330,7 @@ async def test_pre_send_rechecks_old_verdicts_without_billing_twice(client, stor
             "UPDATE verifier_results SET result = jsonb_set(result, '{verified_at}',"
             " to_jsonb((now() - interval '10 days')::text)) WHERE tenant = 'svc-alpha'"
         )
+        connection.execute("TRUNCATE shared_answers")
     cached = (await client.post("/api/v1/verify", json=body, headers=ALPHA)).json()["result"]
     assert cached["from_cache"]
     fresh = (

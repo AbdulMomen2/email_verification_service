@@ -174,6 +174,7 @@ class _Work:
     greylister: bool = False  # the domain greylisted us before this check (RETRY-1)
     deferred_s: float | None = None  # not our turn at this mail server; nobody was asked
     recheck: bool = False  # a cached verdict existed but the caller wanted a fresh one
+    max_age_days: float | None = None
 
 
 @dataclass(frozen=True)
@@ -353,7 +354,7 @@ class Verifier:
         if address.normalized:
             # Lowercase for matching (spec CHK-1); the caller's original stays in `email`.
             address = replace(address, normalized=address.normalized.lower())
-        item = _Work(raw, address)
+        item = _Work(raw, address, max_age_days=max_age_days)
         if address.reason != "SYNTAX_OK":
             item.steps.append(Step("syntax", Outcome.FAIL, address.reason, _ms(started)))
             item.result = self._finish(item)
@@ -365,6 +366,9 @@ class Verifier:
             item.result = self._finish(item)
             return item
         cached = self.cache.get(address.normalized)
+        if cached and cached.get("sub_status") == "smtp_accepted" and self.untrusted_providers:
+            if cached.get("provider_class") in self.untrusted_providers():
+                cached = None  # its yes means nothing until a canary run is clean again
         if cached and not _too_old(cached, max_age_days, self.now()):
             result = replace(_restore(cached), email=raw, from_cache=True, billable=False)
             item.result = replace(
@@ -416,6 +420,7 @@ class Verifier:
             with ThreadPoolExecutor(max(1, min(self.dns_workers, len(domains)))) as pool:
                 list(pool.map(resolve, domains))
         untrusted = self.untrusted_providers() if self.untrusted_providers else set()
+        accepting = self._accepting(domains) if self.prober else {}
         for item in items:
             domain = item.address.domain
             item.routing = self._lookup(domain)
@@ -446,6 +451,39 @@ class Verifier:
             elif self.prober is None:
                 item.steps.append(Step("smtp", Outcome.SKIP, "live probing is off"))
                 item.result = self._finish(item)
+            elif domain in accepting and not _too_old(
+                {"verified_at": accepting[domain]}, item.max_age_days, self.now()
+            ):
+                self._accepts_all(item)
+
+    def _accepting(self, domains: list[str]) -> dict[str, str]:
+        """Domains known to accept every address, and when that was seen."""
+        facts = ((domain, self.cache.get_domain(domain) or {}) for domain in domains)
+        return {d: f.get("catch_all_checked_at", "") for d, f in facts if f.get("catch_all")}
+
+    def _apply(self, probe: DomainProbe, chunk: list[_Work]) -> None:
+        for item in chunk:
+            item.probe = probe
+            item.mailbox = probe.evidence.get(item.address.normalized, MailboxEvidence.TIMEOUT)
+            item.steps.extend(_probe_steps(probe, item.address.normalized))
+            item.result = self._finish(item)
+        self._record_history(probe, chunk)
+
+    def _answered_meanwhile(self, item: _Work) -> bool:
+        if item.recheck or item.max_age_days is not None:
+            return False
+        again = self._local(item.raw)
+        if again.result is not None:
+            item.result = again.result
+        return again.result is not None
+
+    def _accepts_all(self, item: _Work) -> None:
+        """The server says yes to everyone, so asking about one person tells nothing."""
+        item.mailbox = MailboxEvidence.CATCH_ALL
+        item.steps.append(
+            Step("catch_all_control", Outcome.WARN, "cached: accept-all domain, not asked again")
+        )
+        item.result = self._finish(item)
 
     def _probe_domain(self, domain: str, items: list[_Work]) -> None:
         routing = items[0].routing
@@ -457,16 +495,28 @@ class Verifier:
         size = self.prober.max_rcpt
         for start in range(0, len(items), size):
             chunk = items[start : start + size]
+            if known and start:  # the first session showed that it accepts everyone
+                for item in chunk:
+                    self._accepts_all(item)
+                continue
             addresses = [item.address.normalized for item in chunk]
             try:
-                probe = self._session(domain, routing, provider, addresses, known_catch_all=known)
+                probe = self._session(
+                    domain,
+                    routing,
+                    provider,
+                    addresses,
+                    known_catch_all=known,
+                    answered=lambda items=chunk: all(self._answered_meanwhile(i) for i in items),
+                    done=lambda probe, items=chunk: self._apply(probe, items),
+                )
             except Deferred as wait:
                 for item in items[start:]:
                     item.mailbox = MailboxEvidence.RATE_LIMITED
                     item.deferred_s = wait.seconds
                     item.result = replace(self._finish(item), deferred_s=wait.seconds)
                 return
-            if probe is None:
+            if probe is None and not all(item.result for item in chunk):
                 for item in chunk:
                     item.mailbox = MailboxEvidence.RATE_LIMITED
                     item.steps.append(
@@ -474,14 +524,8 @@ class Verifier:
                     )
                     item.result = self._finish(item)
                 continue
-            if probe.catch_all is not None:
+            if probe is not None and probe.catch_all is not None:
                 known = probe.catch_all
-            for item in chunk:
-                item.probe = probe
-                item.mailbox = probe.evidence.get(item.address.normalized, MailboxEvidence.TIMEOUT)
-                item.steps.extend(_probe_steps(probe, item.address.normalized))
-                item.result = self._finish(item)
-            self._record_history(probe, chunk)
 
     def _session(
         self,
@@ -491,16 +535,32 @@ class Verifier:
         addresses: list[str],
         *,
         known_catch_all: bool | None,
+        answered: Callable[[], bool] | None = None,
+        done: Callable[[DomainProbe], None] | None = None,
     ) -> DomainProbe | None:
+        """One session, with everything it taught saved before the next one at this company
+        may start. `answered` is asked when it is our turn: someone else may have had the
+        same question while we waited. `done` receives the probe."""
         try:
             checks = len(addresses) + (known_catch_all is None)
             with self.pacer.slot(domain, provider.name, self.max_wait_s, checks) as address:
+                if answered and answered():
+                    return None
                 prober = self.prober.through(address) if address else self.prober
                 probe = prober.probe_domain(
                     domain, routing.routes, addresses, known_catch_all=known_catch_all
                 )
+                self._learn(domain, routing, provider, probe)
+                if done:
+                    done(probe)
         except CircuitOpen:
             return None
+        return probe
+
+    def _learn(
+        self, domain: str, routing: RoutingEvidence, provider: Provider, probe: DomainProbe
+    ) -> None:
+        """Tell the pacer how it went, and keep what it showed about the domain."""
         values = list(probe.evidence.values())
         refused = bool(values) and all(value in REFUSALS for value in values)
         rate_limited = any(value == MailboxEvidence.RATE_LIMITED for value in values)
@@ -536,7 +596,6 @@ class Verifier:
             )
             ttl = int(settings.get("cache_ttl_days.catch_all", 14) * DAY)
             self.cache.put_domain(domain, facts, ttl)
-        return probe
 
     def _record_history(self, probe: DomainProbe, chunk: list[_Work]) -> None:
         if self.history is None:
@@ -637,7 +696,13 @@ class Verifier:
             gateway_type=(
                 item.provider.name if item.provider and item.provider.kind == Kind.GATEWAY else None
             ),
-            is_catch_all=probe.catch_all if probe else None,
+            is_catch_all=(
+                probe.catch_all
+                if probe
+                else True
+                if item.mailbox == MailboxEvidence.CATCH_ALL
+                else None
+            ),
             smtp_code=reply.code if reply else None,
             enhanced_code=reply.enhanced if reply else None,
             smtp_reply=reply.reply if reply else None,

@@ -1,7 +1,8 @@
 """PostgreSQL storage for the verifier and finder: result cache, domain facts,
 bounce feedback, learned domain patterns and usage metering.
 
-Address results and bounces are tenant-scoped. Domain facts (catch-all state) and
+Address results and bounces are tenant-scoped; a server's own yes or no is also reused
+between tenants without saying so to anyone (`shared_answers`). Domain facts (catch-all state) and
 learned domain patterns describe companies' mail servers, not people, and are
 shared so every tenant benefits from fewer probes.
 """
@@ -10,7 +11,10 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 
+from oikko_email import settings
 from oikko_email.finder.learn import Observation
+from oikko_email.saas import shared_answers
+from oikko_email.saas.suppression_store import SuppressionStore
 
 MIGRATION = """
 CREATE TABLE IF NOT EXISTS verifier_results (
@@ -63,15 +67,10 @@ class PostgresVerifierCache:
     def __init__(self, store, tenant: str) -> None:
         self.store = store
         self.tenant = tenant
+        self.share = settings.get("cache.share_answers", True)
 
     def get(self, address: str) -> dict | None:
-        with self.store.connect() as connection:
-            row = connection.execute(
-                "SELECT result FROM verifier_results WHERE tenant = %s AND normalized_email = %s"
-                " AND expires_at > now()",
-                (self.tenant, address),
-            ).fetchone()
-        return row["result"] if row else None
+        return self.preloaded([address]).get(address)
 
     def preloaded(self, addresses: list[str]) -> "PreloadedCache":
         """The same cache with these addresses already read."""
@@ -86,14 +85,31 @@ class PostgresVerifierCache:
                 " AND normalized_email = ANY(%s)",
                 (self.tenant, addresses),
             ).fetchall()
-        return PreloadedCache(
-            self,
-            {row["normalized_email"]: row["result"] for row in rows},
-            {row["normalized_email"] for row in bounced},
-        )
+            shared = (
+                shared_answers.read(connection, SuppressionStore.salt(connection), addresses)
+                if self.share
+                else {}
+            )
+        own = {row["normalized_email"]: row["result"] for row in rows}
+        bounces = {row["normalized_email"] for row in bounced}
+        for address, answer in shared.items():
+            # What this workspace knows itself goes first, unless the server spoke since.
+            mine = own.get(address)
+            if address not in bounces and (
+                mine is None or (mine.get("verified_at") or "") < answer["verified_at"]
+            ):
+                own[address] = answer
+        return PreloadedCache(self, own, bounces)
 
     def put(self, address: str, value: dict, ttl_s: int) -> None:
         with self.store.connect() as connection:
+            if self.share and shared_answers.shareable(value):
+                salt = SuppressionStore.salt(connection)
+                # An opt-out may have arrived while the server was being asked.
+                if not SuppressionStore.holds(connection, salt, address):
+                    shared_answers.write(
+                        connection, salt, address, value, _now() + timedelta(seconds=ttl_s)
+                    )
             connection.execute(
                 "INSERT INTO verifier_results"
                 " (tenant, normalized_email, status, result, expires_at)"
@@ -149,12 +165,14 @@ class PostgresVerifierCache:
                 "DELETE FROM verifier_results WHERE tenant = %s AND normalized_email = ANY(%s)",
                 (self.tenant, addresses),
             )
+            shared_answers.erase(connection, SuppressionStore.salt(connection), addresses)
         return added
 
     def purge_expired(self) -> int:
         with self.store.connect() as connection:
             cursor = connection.execute("DELETE FROM verifier_results WHERE expires_at <= now()")
             connection.execute("DELETE FROM verifier_domains WHERE expires_at <= now()")
+            connection.execute("DELETE FROM shared_answers WHERE expires_at <= now()")
             return cursor.rowcount
 
 

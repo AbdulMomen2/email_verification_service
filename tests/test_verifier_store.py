@@ -21,12 +21,13 @@ def store():
     with store.connect() as connection:
         connection.execute(
             "TRUNCATE verifier_results, verifier_domains, verifier_bounces,"
-            " finder_domain_patterns, service_usage"
+            " finder_domain_patterns, service_usage, shared_answers"
         )
     return store
 
 
-def test_postgres_cache_is_tenant_scoped_and_feeds_the_engine(store):
+def test_postgres_cache_is_tenant_scoped_and_feeds_the_engine(store, monkeypatch):
+    monkeypatch.setattr("oikko_email.saas.shared_answers.shareable", lambda result: False)
     cache = PostgresVerifierCache(store, "tenant-a")
     with running_fixture() as server:
         first = fixture_verifier(server, cache=cache).verify_one("known@fixture.example.org")

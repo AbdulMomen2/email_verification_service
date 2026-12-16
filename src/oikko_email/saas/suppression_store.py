@@ -11,6 +11,7 @@ import os
 import secrets
 from collections.abc import Callable
 
+from oikko_email.saas import shared_answers
 from oikko_email.verification.address import inspect_address
 
 REASONS = ("opt_out", "complaint", "spam_trap", "data_request")
@@ -52,7 +53,8 @@ class SuppressionStore:
 
     # ----- hashing ------------------------------------------------------------
 
-    def _salt(self, connection) -> str:
+    @staticmethod
+    def salt(connection) -> str:
         """OIKKO_SUPPRESSION_SALT, or one generated on first use and kept in the database.
 
         A changed salt would silently un-suppress everyone, so a mismatch is an error.
@@ -79,6 +81,14 @@ class SuppressionStore:
     def _hash(salt: str, address: str) -> bytes:
         return hashlib.sha256((address + salt).encode("utf-8")).digest()
 
+    @staticmethod
+    def holds(connection, salt: str, address: str) -> bool:
+        row = connection.execute(
+            "SELECT 1 FROM suppression WHERE email_hash = %s",
+            (SuppressionStore._hash(salt, address),),
+        ).fetchone()
+        return row is not None
+
     # ----- reads --------------------------------------------------------------
 
     def match(self, addresses) -> set[str]:
@@ -87,7 +97,7 @@ class SuppressionStore:
         if not wanted:
             return set()
         with self.store.connect() as connection:
-            salt = self._salt(connection)
+            salt = self.salt(connection)
             hashes = {self._hash(salt, address): address for address in wanted}
             rows = connection.execute(
                 "SELECT email_hash FROM suppression WHERE email_hash = ANY(%s)", (list(hashes),)
@@ -117,7 +127,7 @@ class SuppressionStore:
         rows = connection.execute("SELECT email_hash FROM suppression").fetchall()
         if not rows:
             return None
-        salt = self._salt(connection)
+        salt = self.salt(connection)
         hashes = frozenset(bytes(row["email_hash"]) for row in rows)
         return lambda address: self._hash(salt, address) in hashes
 
@@ -140,7 +150,7 @@ class SuppressionStore:
         from oikko_email.saas.evidence_store import forget
 
         with self.store.connect() as connection:
-            salt = self._salt(connection)
+            salt = self.salt(connection)
             for address in sorted(set(normalized)):
                 added += connection.execute(
                     "INSERT INTO suppression (email_hash, reason, source) VALUES (%s, %s, %s)"
@@ -151,6 +161,7 @@ class SuppressionStore:
                 "DELETE FROM verifier_results WHERE normalized_email = ANY(%s)", (normalized,)
             )
             forget(connection, normalized)
+            shared_answers.erase(connection, salt, normalized)
         return {
             "added": added,
             "already_present": len(set(normalized)) - added,
@@ -166,7 +177,7 @@ class SuppressionStore:
             return (
                 connection.execute(
                     "DELETE FROM suppression WHERE email_hash = %s",
-                    (self._hash(self._salt(connection), normalized),),
+                    (self._hash(self.salt(connection), normalized),),
                 ).rowcount
                 == 1
             )

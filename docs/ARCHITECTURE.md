@@ -93,3 +93,14 @@ proof runs and the sample server.
 - A reply naming a blocklist pauses that address for 24 hours and shows on the Health page.
 - Queued work leaves one session and 10% of the cap free for single lookups.
 - `oikko-email egress [show | resume <host> | cap <host> <n>]` is for the operator.
+
+## Answers shared between workspaces
+
+`saas/shared_answers.py` keeps a mail server's own yes or no under a keyed hash until the
+normal cache period ends. It holds no address, company, workspace, list, bounce or reply
+text. Only answers where the server's code agrees with the verdict are kept, so a bounce one
+workspace reported never reaches another. Opt-outs and reported bounces erase the entry.
+`[cache] share_answers = false` turns it off.
+
+A company known to accept every address is not asked again until that fact expires; people
+there go straight to scoring.
