@@ -22,3 +22,4 @@ docsa/*.png
 # Lead files with real people.
 docsa/*.csv
 docsa/*.xlsx
+docsa/*.txt

@@ -1,50 +1,25 @@
-"""Process list jobs: verify, find, or find where the email is missing.
+"""Work for list jobs: prepare a list, or check one batch of its rows.
 
-Rows are processed in chunks. Each chunk's results and the progress counter are
-committed together, so a worker that stops mid-job resumes at the next chunk.
-Each unanswered row then follows the retry schedule of its failure type (spec 5.4);
-the job completes when no row is waiting for another check.
-"""
+Both leave everything in the database, so any number of workers can share the queue and a
+worker that stops mid-way loses only the batch it was on."""
 
 import logging
 import os
-import socket
 import threading
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from itertools import count
 
-from oikko_email.finder.engine import PersonQuery, known_pairs, namesakes
-from oikko_email.ingest import Mapping, read_table, records
-from oikko_email.pipeline.store import LEASE, ListStore
-from oikko_email.verification.retry import next_retry, settled
+from oikko_email.finder.engine import known_pairs, namesakes
+from oikko_email.pipeline.people import query_of
+from oikko_email.pipeline.prepare import outcome_of, prepare, wants_verify
+from oikko_email.pipeline.queue import LEASE, MAX_ERRORS, Batch, Outcome, TaskQueue
+from oikko_email.verification.pacing import Deferred
 
 logger = logging.getLogger(__name__)
-# Rows due within this window are checked together, so one session serves a domain.
-RETRY_WINDOW = timedelta(minutes=2)
-CHUNK = int(os.getenv("OIKKO_LIST_CHUNK", "25"))
-
-
-def mapping_from_job(columns: list[str], stored: dict) -> Mapping:
-    return Mapping.from_columns(columns, {name: value for name, value in stored.items()})
-
-
-EXTRA_KEYS = ("title", "country", "company_size", "industry", "linkedin_url", "phone")
-
-
-def _query(values: dict[str, str]) -> PersonQuery:
-    return PersonQuery(
-        full_name=values.get("full_name", ""),
-        first_name=values.get("first_name", ""),
-        last_name=values.get("last_name", ""),
-        middle_name=values.get("middle_name", ""),
-        alias=values.get("alias", ""),
-        domain=values.get("domain", ""),
-        website=values.get("website", ""),
-        company=values.get("company", ""),
-        email=values.get("email", ""),
-        extra={key: values[key] for key in EXTRA_KEYS if values.get(key)},
-    )
+BATCH = int(os.getenv("OIKKO_LIST_BATCH", "10"))
+DEFERRED = "deferred"
+_turn = count()
 
 
 def handle_chunk(
@@ -57,52 +32,51 @@ def handle_chunk(
     shared: frozenset[int] | set[int] = frozenset(),
 ) -> list[tuple[str, dict]]:
     """Return (status, result) per record, in order. `shared` holds the positions of people
-    who share their name with a colleague in the list."""
+    who share their name with a colleague in the list. With a patient=False verifier a row
+    may come back as `deferred`: nobody was asked, try again in `retry_in` seconds."""
     out: list[tuple[str, dict] | None] = [None] * len(chunk)
-    verify_at = []
-    find_at = []
-    for index, record in enumerate(chunk):
-        email = record.values.get("email", "")
-        if job_type == "verify" or (job_type == "find_missing" and email):
-            verify_at.append(index)
-        else:
-            find_at.append(index)
+    verify_at = [i for i, record in enumerate(chunk) if wants_verify(job_type, record.values)]
     if verify_at:
         emails = [chunk[i].values.get("email", "") for i in verify_at]
-        for index, result in zip(
-            verify_at, verifier.verify_many(emails, max_age_days=max_age_days), strict=True
-        ):
-            payload = result.to_dict()
-            payload["mode"] = "verify"
-            out[index] = (result.status.value, payload)
-    for index in find_at:
-        query = _query(chunk[index].values)
+        results = verifier.verify_many(emails, max_age_days=max_age_days)
+        for index, result in zip(verify_at, results, strict=True):
+            if result.deferred_s is not None:
+                out[index] = (DEFERRED, {"retry_in": result.deferred_s})
+            else:
+                out[index] = (result.status.value, {**result.to_dict(), "mode": "verify"})
+    for index, record in enumerate(chunk):
+        if out[index] is not None:
+            continue
+        values = record.values
         if job_type == "find_missing":
-            query = PersonQuery(**{**query.__dict__, "email": ""})
-        found = finder.find(query, list_pairs=pairs, namesake=index in shared).to_dict()
-        found["mode"] = "find"
-        out[index] = (found["status"], found)
+            values = {**values, "email": ""}
+        try:
+            found = finder.find(query_of(values), list_pairs=pairs, namesake=index in shared)
+        except Deferred as wait:
+            out[index] = (DEFERRED, {"retry_in": wait.seconds})
+            continue
+        out[index] = (found.status, {**found.to_dict(), "mode": "find"})
     return out
 
 
 def list_knowledge(recs) -> tuple[list, set[int]]:
     """What the whole list tells about its people: known addresses, and rows whose name a
     colleague shares."""
-    queries = [_query(record.values) for record in recs]
+    queries = [query_of(record.values) for record in recs]
     return known_pairs(queries), namesakes(queries)
 
 
 @contextmanager
-def _keep_lease(lists: ListStore, job: dict):
-    """Politeness delays can make one chunk outlast the lease; renew it meanwhile."""
+def _keep_lease(queue: TaskQueue, batch: Batch):
+    """A slow mail server can outlast the lease; renew it meanwhile."""
     stopped = threading.Event()
 
     def beat() -> None:
         while not stopped.wait(LEASE.total_seconds() / 3):
             try:
-                lists.heartbeat(job)
+                queue.heartbeat(batch)
             except Exception:
-                logger.exception("list_job_heartbeat_failed job=%s", job["id"])
+                logger.exception("list_batch_heartbeat_failed job=%s", batch.job["id"])
 
     thread = threading.Thread(target=beat, daemon=True)
     thread.start()
@@ -113,88 +87,108 @@ def _keep_lease(lists: ListStore, job: dict):
         thread.join()
 
 
-def process_job(job: dict, lists: ListStore, services) -> str:
-    with _keep_lease(lists, job):
-        return _process(job, lists, services)
-
-
-def _process(job: dict, lists: ListStore, services) -> str:
-    tenant = job["tenant"]
-    table = read_table(job["content"])
-    mapping = mapping_from_job(table.columns, job["mapping"])
-    recs = list(records(table, mapping))
-    verifier = services.verifier(tenant)
-    finder = services.finder(tenant) if job["job_type"] != "verify" else None
-    pairs, shared = list_knowledge(recs) if finder else ([], set())
+def _meter(services, tenant: str):
+    """Count a row once, when its first answer is saved; money follows the final answer."""
     meter = services.usage()
-    max_age_days = (job.get("options") or {}).get("max_age_days")
-    earlier: dict[int, tuple[int, datetime]] = {}
 
-    if job["retry_round"] > 0:
-        earlier = lists.due_rows(job["id"], datetime.now(UTC) + RETRY_WINDOW)
-        selected = [(no, rec) for no, rec in enumerate(recs) if no in earlier]
-        stage = f"retrying round {job['retry_round']}"
-    else:
-        selected = list(enumerate(recs))[job["processed"] :]
-        stage = "processing"
-
-    for start in range(0, len(selected), CHUNK):
-        part = selected[start : start + CHUNK]
-        results = handle_chunk(
-            job["job_type"],
-            [rec for _, rec in part],
-            verifier,
-            finder,
-            pairs,
-            max_age_days,
-            {place for place, (no, _) in enumerate(part) if no in shared},
+    def count_rows(new: set[int], outcomes: list[Outcome]) -> None:
+        if meter is None:
+            return
+        fresh = [o for o in outcomes if o.task.row_no in new]
+        verified = sum(o.result.get("mode") == "verify" for o in fresh)
+        meter.add(tenant, "verifications", verified)
+        meter.add(tenant, "finds_attempted", len(fresh) - verified)
+        final = [o for o in outcomes if o.retry_at is None]
+        meter.add(
+            tenant,
+            "finds_valid",
+            sum(o.result.get("mode") == "find" and o.status == "valid" for o in final),
         )
-        now = datetime.now(UTC)
-        retries: dict[int, datetime] = {}
-        for index, ((no, _), (status, result)) in enumerate(zip(part, results, strict=True)):
-            checks, first_at = earlier.get(no, (0, now))
-            due = next_retry(result, checks + 1, first_at, now)
-            if due is not None:
-                retries[no] = due
-            elif not result["final"]:
-                results[index] = (status, settled(result))
-        rows = [
-            (no, rec.source_row, status, {**result, "input": rec.cells})
-            for (no, rec), (status, result) in zip(part, results, strict=True)
-        ]
-        processed = (
-            job["processed"] + start + len(part) if job["retry_round"] == 0 else job["total"]
-        )
-        if not lists.checkpoint(job, stage, rows, processed, retries):
-            logger.info("list_job_stopped job=%s", job["id"])
-            return "cancelled"
-        if meter:
-            verifications = sum(1 for _, result in results if result.get("mode") == "verify")
-            finds = sum(
-                1
-                for status, result in results
-                if result.get("mode") == "find" and status == "valid"
-            )
-            billable = sum(1 for _, result in results if result.get("billable"))
-            if job["retry_round"] == 0:  # a retry is the same request, not a new one
-                meter.add(tenant, "verifications", verifications)
-                meter.add(tenant, "finds_attempted", len(results) - verifications)
-            meter.add(tenant, "finds_valid", finds)
-            meter.add(tenant, "billable", billable)
+        meter.add(tenant, "billable", sum(bool(o.result.get("billable")) for o in final))
 
-    if lists.schedule_retry(job):
-        return "retry_wait"
-    lists.finish(job)
-    return "completed"
+    return count_rows
 
 
-def run_once(lists: ListStore, services, worker: str | None = None) -> bool:
-    job = lists.claim(worker or f"{socket.gethostname()}-{uuid4().hex[:6]}")
+def check_batch(batch: Batch, queue: TaskQueue, services) -> list[Outcome]:
+    job, tasks = batch.job, batch.tasks
+    tenant, kind = job["tenant"], job["job_type"]
+    verifier = services.verifier(tenant, patient=False)
+    finder, pairs = None, []
+    if kind != "verify":
+        finder = services.finder(tenant, patient=False)
+        domains = sorted({task.domain for task in tasks if task.domain})
+        pairs = known_pairs([query_of(fields) for fields in queue.colleagues(job["id"], domains)])
+    answers = handle_chunk(
+        kind,
+        tasks,
+        verifier,
+        finder,
+        pairs,
+        (job.get("options") or {}).get("max_age_days"),
+        {place for place, task in enumerate(tasks) if task.namesake},
+    )
+    now = datetime.now(UTC)
+    return [
+        Outcome(task, defer_until=now + timedelta(seconds=result["retry_in"]))
+        if status == DEFERRED
+        else outcome_of(task, status, result)
+        for task, (status, result) in zip(tasks, answers, strict=True)
+    ]
+
+
+def _unanswered(task) -> Outcome:
+    """A row that keeps crashing must not block its list."""
+    result = {"status": "unknown", "sub_status": "internal_error", "final": True,
+              "billable": False, "confidence": None, "reasons": ["internal_error"],
+              "steps": [], "mode": "verify", "email": task.fields.get("email")}  # fmt: skip
+    return Outcome(task, "unknown", result)
+
+
+def _prepare_next(queue: TaskQueue, services) -> bool:
+    job = queue.claim_list()
     if job is None:
         return False
     try:
-        process_job(job, lists, services)
-    except Exception as error:  # a failed job must not stop the worker
-        logger.exception("list_job_failed job=%s", job["id"])
-        lists.finish(job, "failed", type(error).__name__)
+        prepare(job, queue, services, _meter(services, job["tenant"]))
+    except Exception as error:  # a broken list must not stop the worker
+        logger.exception("list_prepare_failed job=%s", job["id"])
+        queue.fail_list(job, type(error).__name__)
     return True
+
+
+def _check_next(queue: TaskQueue, services) -> bool:
+    batch = queue.claim(BATCH)
+    if batch is None:
+        return False
+    with _keep_lease(queue, batch):
+        try:
+            outcomes = check_batch(batch, queue, services)
+        except Exception:
+            logger.exception("list_batch_failed job=%s", batch.job["id"])
+            if len(batch.tasks) > 1:  # find the row that fails, one at a time
+                outcomes = []
+                for task in batch.tasks:
+                    try:
+                        single = Batch(batch.job, batch.token, [task])
+                        outcomes += check_batch(single, queue, services)
+                    except Exception:
+                        outcomes.append(_failed(task))
+            else:
+                outcomes = [_failed(batch.tasks[0])]
+        new = queue.complete(batch, outcomes)
+    answered = [o for o in outcomes if o.defer_until is None and not o.failed]
+    _meter(services, batch.job["tenant"])(new, answered)
+    return True
+
+
+def _failed(task) -> Outcome:
+    return _unanswered(task) if task.errors + 1 >= MAX_ERRORS else Outcome(task, failed=True)
+
+
+def run_once(lists, services, worker: str | None = None) -> bool:
+    """One piece of work. Preparing and checking take turns, so neither starves."""
+    queue = TaskQueue(lists.store)
+    steps = [_prepare_next, _check_next]
+    if next(_turn) % 2:
+        steps.reverse()
+    return any(step(queue, services) for step in steps)

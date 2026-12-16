@@ -146,6 +146,7 @@ class JobStore:
     def migrate(self) -> None:
         from oikko_email.jobs.bulk import MIGRATION as BULK_MIGRATION
         from oikko_email.jobs.workspace_access import MIGRATION as ACCESS_MIGRATION
+        from oikko_email.pipeline.queue import MIGRATION as QUEUE_MIGRATION
         from oikko_email.saas.audit_store import MIGRATION as AUDIT_MIGRATION
         from oikko_email.saas.evidence_store import MIGRATION as EVIDENCE_MIGRATION
         from oikko_email.saas.health_store import MIGRATION as HEALTH_MIGRATION
@@ -173,6 +174,7 @@ class JobStore:
             connection.execute(APP_MIGRATION)
             connection.execute(VERIFIER_MIGRATION)
             connection.execute(LIST_MIGRATION)
+            connection.execute(QUEUE_MIGRATION)
             connection.execute(SUPPRESSION_MIGRATION)
             connection.execute(VERIFICATION_MIGRATION)
             connection.execute(EVIDENCE_MIGRATION)

@@ -20,7 +20,7 @@ from oikko_email import settings
 from oikko_email.verification.address import Address, inspect_address
 from oikko_email.verification.domain_signals import assess_domain
 from oikko_email.verification.mailbox import MailboxEvidence
-from oikko_email.verification.pacing import CircuitOpen, Pacer
+from oikko_email.verification.pacing import CircuitOpen, Deferred, Pacer
 from oikko_email.verification.providers import Kind, Provider, fingerprint, is_free_mail, is_role
 from oikko_email.verification.retry import first_delay_s
 from oikko_email.verification.routing import RoutingEvidence, RoutingLookup, make_lookup
@@ -88,9 +88,12 @@ class VerifierResult:
     request_id: str | None = None
     verdict_version: str = VERDICT_VERSION
     steps: tuple[Step, ...] = ()
+    # Internal: not our turn at this mail server yet, so nobody was asked.
+    deferred_s: float | None = None
 
     def to_dict(self) -> dict:
         payload = asdict(self)
+        del payload["deferred_s"]
         payload["status"] = self.status.value
         payload["reasons"] = list(self.reasons)
         payload["steps"] = [{**asdict(step), "outcome": step.outcome.value} for step in self.steps]
@@ -170,6 +173,7 @@ class _Work:
     suppressed: bool = False
     untrusted: bool = False
     greylister: bool = False  # the domain greylisted us before this check (RETRY-1)
+    deferred_s: float | None = None  # not our turn at this mail server; nobody was asked
     recheck: bool = False  # a cached verdict existed but the caller wanted a fresh one
 
 
@@ -232,7 +236,10 @@ class Verifier:
         domain_workers: int = 8,
         dns_workers: int = 16,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        max_wait_s: float | None = None,
     ) -> None:
+        """With `max_wait_s`, a turn further away than that is not waited for: the result
+        carries `deferred_s`, and `domain_facts` raises `Deferred`."""
         self.routing = routing if routing is not None else make_lookup()
         self.prober = prober
         self.pacer = pacer or Pacer()
@@ -244,6 +251,7 @@ class Verifier:
         self.domain_workers = domain_workers
         self.dns_workers = dns_workers
         self.now = now
+        self.max_wait_s = max_wait_s
         self._routing_lock = threading.Lock()
         self._routing_cache: dict[str, RoutingEvidence | str | None] = {}
 
@@ -271,6 +279,15 @@ class Verifier:
     def quick(self, raw: str, *, max_age_days: float | None = None) -> VerifierResult | None:
         """The answer when it needs no network (cache, syntax, suppression), else None."""
         return self._local(raw, max_age_days).result
+
+    def screen(
+        self, raws: Sequence[str], *, max_age_days: float | None = None
+    ) -> list[VerifierResult | None]:
+        """Every answer that needs no mail server (cache, syntax, suppression, DNS), in bulk.
+        None where a mail server has to be asked."""
+        work = [self._local(raw, max_age_days) for raw in raws]
+        self._resolve([item for item in work if item.result is None])
+        return [item.result for item in work]
 
     def domain_facts(self, domain: str) -> DomainFacts:
         """Routing, provider, gateway and catch-all state of a domain (spec DOM-7)."""
@@ -442,7 +459,14 @@ class Verifier:
         for start in range(0, len(items), size):
             chunk = items[start : start + size]
             addresses = [item.address.normalized for item in chunk]
-            probe = self._session(domain, routing, provider, addresses, known_catch_all=known)
+            try:
+                probe = self._session(domain, routing, provider, addresses, known_catch_all=known)
+            except Deferred as wait:
+                for item in items[start:]:
+                    item.mailbox = MailboxEvidence.RATE_LIMITED
+                    item.deferred_s = wait.seconds
+                    item.result = replace(self._finish(item), deferred_s=wait.seconds)
+                return
             if probe is None:
                 for item in chunk:
                     item.mailbox = MailboxEvidence.RATE_LIMITED
@@ -470,7 +494,7 @@ class Verifier:
         known_catch_all: bool | None,
     ) -> DomainProbe | None:
         try:
-            with self.pacer.slot(domain, provider.name):
+            with self.pacer.slot(domain, provider.name, self.max_wait_s):
                 probe = self.prober.probe_domain(
                     domain, routing.routes, addresses, known_catch_all=known_catch_all
                 )

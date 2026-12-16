@@ -317,8 +317,12 @@ def records(table: Table, mapping: Mapping) -> Iterator[Record]:
     """Yield mapped values per row; `source_row` is 1-based and counts the header."""
     offset = 2 if table.has_header else 1
     for number, row in enumerate(table.rows):
-        values = {
-            name: row[index].strip() if index is not None and index < len(row) else ""
-            for name, index in mapping.fields.items()
-        }
-        yield Record(number + offset, values, row)
+        yield record_of(number + offset, row, mapping)
+
+
+def record_of(source_row: int, row: list[str], mapping: Mapping) -> Record:
+    values = {
+        name: row[index].strip() if index is not None and index < len(row) else ""
+        for name, index in mapping.fields.items()
+    }
+    return Record(source_row, values, row)

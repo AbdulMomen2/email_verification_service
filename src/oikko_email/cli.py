@@ -81,7 +81,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.add_argument("--live", action="store_true", help="Probe real mail servers.")
         command.add_argument("--fixture", action="store_true", help="Use the loopback fixture.")
         command.add_argument("--no-web", action="store_true", help="Skip company website evidence.")
-    commands.add_parser("list-worker", help="Run the list-job worker (needs the job database).")
+    worker = commands.add_parser(
+        "list-worker", help="Run the list-job worker (needs the job database)."
+    )
+    worker.add_argument("--threads", type=int, default=8)
     mcp = commands.add_parser("mcp", help="Run the MCP server for the finder and verifier.")
     mcp.add_argument("--transport", choices=("stdio", "http"), default="stdio")
     mcp.add_argument("--api-url", help="Proxy to a hosted Oikko API (key in OIKKO_API_KEY).")
@@ -188,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "list-worker":
             from oikko_email.pipeline.worker import main as worker_main
 
-            worker_main()
+            worker_main(args.threads)
             return 0
         elif args.command == "verify-email" and args.profile is None and not args.dns:
             return _verify_emails(args)

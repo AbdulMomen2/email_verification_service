@@ -177,7 +177,7 @@ async def test_any_format_import_to_find_job_export(client, store, services):
 
 @pytest.mark.anyio
 async def test_verify_job_resumes_and_retries(client, store, services, monkeypatch):
-    monkeypatch.setattr("oikko_email.pipeline.runner.CHUNK", 2)
+    monkeypatch.setattr("oikko_email.pipeline.runner.BATCH", 2)
     emails = "email\nknown@fixture.example.org\nmissing@fixture.example.org\n"
     emails += "greylist@fixture.example.org\nx@catchall.example.org\nnot-an-email\n"
     imported = (await client.post("/api/v1/imports", content=emails.encode(), headers=ALPHA)).json()
@@ -188,27 +188,21 @@ async def test_verify_job_resumes_and_retries(client, store, services, monkeypat
             headers=ALPHA,
         )
     ).json()
-    lists = ListStore(store)
 
-    # Simulate a worker that dies after the first chunk.
-    claimed = lists.claim("crashing")
-    from oikko_email.ingest import read_table, records
-    from oikko_email.pipeline.runner import handle_chunk, mapping_from_job
+    # A worker that dies with a batch in its hands: the batch is due again later.
+    from oikko_email.pipeline.queue import TaskQueue
+    from oikko_email.pipeline.runner import _prepare_next
 
-    table = read_table(claimed["content"])
-    recs = list(records(table, mapping_from_job(table.columns, claimed["mapping"])))
-    first = handle_chunk("verify", recs[:2], services.verifier("svc-alpha"), None, [])
-    lists.checkpoint(
-        claimed,
-        "processing",
-        [(i, recs[i].source_row, s, r) for i, (s, r) in enumerate(first)],
-        2,
-    )
+    queue = TaskQueue(store)
+    assert _prepare_next(queue, services)
+    dead = queue.claim(2)
+    assert len(dead.tasks) == 2
+    drain(store, services)
     with store.connect() as connection:
-        connection.execute(
-            "UPDATE list_jobs SET lease_until = now() - interval '1 minute' WHERE id = %s",
-            (claimed["id"],),
-        )
+        left = connection.execute("SELECT count(*) AS n FROM row_tasks WHERE checks = 0").fetchone()
+        assert left["n"] == 2
+        connection.execute("UPDATE row_tasks SET due_at = now() WHERE leased_by IS NOT NULL")
+        connection.execute("UPDATE list_jobs SET ready_at = now() WHERE status = 'running'")
     drain(store, services)
     state = (await client.get(f"/api/v1/list-jobs/{job['id']}", headers=ALPHA)).json()
     assert state["processed"] == 5
@@ -219,11 +213,11 @@ async def test_verify_job_resumes_and_retries(client, store, services, monkeypat
     def make_due(first_checked: str) -> None:
         with store.connect() as connection:
             connection.execute(
-                "UPDATE list_job_rows SET retry_at = now(), first_checked_at = now() - %s::interval"
-                " WHERE job_id = %s AND retry_at IS NOT NULL",
+                "UPDATE row_tasks SET due_at = now(), first_at = now() - %s::interval"
+                " WHERE job_id = %s",
                 (first_checked, job["id"]),
             )
-            connection.execute("UPDATE list_jobs SET retry_at = now() WHERE id = %s", (job["id"],))
+            connection.execute("UPDATE list_jobs SET ready_at = now() WHERE id = %s", (job["id"],))
 
     make_due("10 minutes")
     drain(store, services)
@@ -237,7 +231,7 @@ async def test_verify_job_resumes_and_retries(client, store, services, monkeypat
     rows = (await client.get(f"/api/v1/list-jobs/{job['id']}/rows", headers=ALPHA)).json()["rows"]
     assert all(row["result"]["final"] for row in rows)
     usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
-    assert usage["verifications"] == 3  # the resumed rows once each; retries are not new requests
+    assert usage["verifications"] == 5  # each row once; retries are not new requests
     listed = (await client.get("/api/v1/list-jobs", headers=ALPHA)).json()
     assert listed[0]["id"] == job["id"]
 
@@ -475,7 +469,7 @@ async def test_job_rows_are_searched_renamed_and_resumed(client, store, services
 
     # The unknown row is checked again; the valid one is left alone.
     before = len(services.fixture.rcpts)
-    assert (await client.post(f"{path}/resume", headers=ALPHA)).json()["status"] == "retry_wait"
+    assert (await client.post(f"{path}/resume", headers=ALPHA)).json()["status"] == "running"
     drain(store, services)
     assert "known@fixture.example.org" not in services.fixture.rcpts[before:]
     assert "blocked@fixture.example.org" in services.fixture.rcpts[before:]

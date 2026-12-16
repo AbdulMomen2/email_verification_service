@@ -48,3 +48,15 @@ See the [build plan](BUILD_PLAN.md) for implementation slices and acceptance gat
 For live verification, separate probe and campaign infrastructure, restrict
 egress, validate DNS destinations before connection, and honor provider limits.
 Keep contact datasets outside the repository and use synthetic test fixtures.
+
+## List jobs: one fair queue
+
+`pipeline/prepare.py` reads an upload once and settles everything that needs no mail server:
+repeated rows, blocked addresses, saved answers, bad syntax, dead domains. The rest become
+`row_tasks`. `pipeline/queue.py` hands out small batches; the next one belongs to the
+workspace served least so far (`tenant_turns`), and within a workspace to its smallest list.
+`pipeline/runner.py` checks a batch and saves it in one transaction.
+
+A leased row is due again when its lease ends, and a result counts only while its worker
+still holds the lease. So workers can be added, stopped or killed at any time. A row whose
+mail server is not due yet goes back to the queue; no worker waits for it.

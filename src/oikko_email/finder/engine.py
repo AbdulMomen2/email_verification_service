@@ -36,6 +36,7 @@ from oikko_email.finder.names import NeedsLatinName, PersonName, parse_name
 from oikko_email.finder.patterns import Candidate, priors, rank_candidates, size_band
 from oikko_email.finder.web_evidence import Sighting, WebCollector, WebEvidence
 from oikko_email.verification.engine import DomainFacts, VerifierResult
+from oikko_email.verification.pacing import Deferred
 from oikko_email.verification.verdict import (
     CatchAllEvidence,
     Outcome,
@@ -347,6 +348,7 @@ class Finder:
             chunk = candidates[start:end]
             started = monotonic()
             results = self.verifier.verify_many([candidate.email for candidate in chunk])
+            _raise_deferred(results)
             for candidate, result in zip(chunk, results, strict=True):
                 if result.status == Status.DO_NOT_MAIL:
                     return _suppressed(name, domain, steps)
@@ -402,6 +404,7 @@ class Finder:
         """Spec RANK-2: on an accept-all domain verify only the top candidate."""
         best = candidates[0]
         result = self.verifier.verify_many([best.email])[0]
+        _raise_deferred([result])
         reason = "accept-all domain" if facts.catch_all else f"{facts.provider} cannot be probed"
         steps.append(
             Step(
@@ -591,6 +594,14 @@ def _lineage(result: FindResult, seen: list[Sighting], known: list[Observation])
             }
         )
     return found
+
+
+def _raise_deferred(results: list[VerifierResult]) -> None:
+    """Some mailbox could not be asked yet. Answers already given are cached, so starting
+    over later asks nothing twice."""
+    waits = [result.deferred_s for result in results if result.deferred_s is not None]
+    if waits:
+        raise Deferred(max(waits))
 
 
 def _suppressed(name: PersonName, domain: str, steps: list[Step]) -> FindResult:

@@ -73,6 +73,25 @@ class PostgresVerifierCache:
             ).fetchone()
         return row["result"] if row else None
 
+    def preloaded(self, addresses: list[str]) -> "PreloadedCache":
+        """The same cache with these addresses already read."""
+        with self.store.connect() as connection:
+            rows = connection.execute(
+                "SELECT normalized_email, result FROM verifier_results WHERE tenant = %s"
+                " AND normalized_email = ANY(%s) AND expires_at > now()",
+                (self.tenant, addresses),
+            ).fetchall()
+            bounced = connection.execute(
+                "SELECT normalized_email FROM verifier_bounces WHERE tenant = %s"
+                " AND normalized_email = ANY(%s)",
+                (self.tenant, addresses),
+            ).fetchall()
+        return PreloadedCache(
+            self,
+            {row["normalized_email"]: row["result"] for row in rows},
+            {row["normalized_email"] for row in bounced},
+        )
+
     def put(self, address: str, value: dict, ttl_s: int) -> None:
         with self.store.connect() as connection:
             connection.execute(
@@ -137,6 +156,24 @@ class PostgresVerifierCache:
             cursor = connection.execute("DELETE FROM verifier_results WHERE expires_at <= now()")
             connection.execute("DELETE FROM verifier_domains WHERE expires_at <= now()")
             return cursor.rowcount
+
+
+class PreloadedCache:
+    """`PostgresVerifierCache` with results and bounces read ahead, for screening in bulk."""
+
+    def __init__(self, cache: PostgresVerifierCache, results: dict, bounces: set[str]) -> None:
+        self._cache = cache
+        self._results = results
+        self._bounces = bounces
+
+    def get(self, address: str) -> dict | None:
+        return self._results.get(address)
+
+    def bounced(self, address: str) -> bool:
+        return address in self._bounces
+
+    def __getattr__(self, name: str):
+        return getattr(self._cache, name)
 
 
 class PostgresPatternStore:

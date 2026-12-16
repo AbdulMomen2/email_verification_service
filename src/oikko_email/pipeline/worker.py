@@ -35,8 +35,9 @@ def start_list_worker(lists: ListStore, services, name: str) -> threading.Event:
     return stopped
 
 
-def main() -> None:
-    """Standalone worker: `oikko-email list-worker`."""
+def main(threads: int = 8) -> None:
+    """Standalone worker: `oikko-email list-worker`. Most of a thread's time is spent waiting
+    for mail servers, so one process runs several."""
     from oikko_email.jobs.database import DatabaseSettings
     from oikko_email.jobs.store import JobStore
     from oikko_email.pipeline.services import Services
@@ -52,4 +53,12 @@ def main() -> None:
     signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     signal.signal(signal.SIGINT, lambda *_: stopped.set())
     logger.info("list_worker_started mode=%s", services.mode)
-    loop(ListStore(store), services, f"worker-{int(time.time())}", stopped)
+    name = f"worker-{int(time.time())}"
+    workers = [
+        threading.Thread(target=loop, args=(ListStore(store), services, f"{name}-{n}", stopped))
+        for n in range(threads)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join()

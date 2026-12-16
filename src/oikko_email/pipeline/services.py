@@ -13,6 +13,7 @@ import os
 import threading
 from time import monotonic
 
+from oikko_email import settings
 from oikko_email.finder.engine import Finder
 from oikko_email.finder.learn import MemoryPatternStore
 from oikko_email.finder.web_evidence import WebCollector
@@ -95,13 +96,37 @@ class Services:
             return SmtpProber(self.identity)
         return None
 
-    def verifier(self, tenant: str) -> Verifier:
+    def verifier(self, tenant: str, *, patient: bool = True) -> Verifier:
+        """`patient=False` for queued work: a long wait for a mail server is handed back."""
         return Verifier(
+            # The sample server's pacer does not really wait, so there is nothing to hand back.
+            max_wait_s=None
+            if patient or self.fixture is not None
+            else settings.get("pacing.max_wait_s", 2),
             routing=self._routing,
             prober=self._prober(),
             pacer=self.pacer,
             cache=self._cache(tenant),
             **self._hooks(tenant),
+        )
+
+    def bulk_verifier(self, tenant: str, emails: list[str]) -> Verifier:
+        """For `Verifier.screen`: blocked addresses and saved answers are read in one query
+        each instead of one per address."""
+        if self.store is None:
+            return self.verifier(tenant)
+        from oikko_email.saas.suppression_store import SuppressionStore, normalize
+
+        wanted = list({address for address in map(normalize, emails) if address})
+        cache = self._cache(tenant)
+        blocked = SuppressionStore(self.store, tenant).match(wanted)
+        hooks = {**self._hooks(tenant), "suppressed": blocked.__contains__}
+        return Verifier(
+            routing=self._routing,
+            prober=self._prober(),
+            pacer=self.pacer,
+            cache=cache.preloaded(wanted),
+            **hooks,
         )
 
     def _hooks(self, tenant: str) -> dict:
@@ -153,7 +178,7 @@ class Services:
                 self._lookups = Lookups(self)
             return self._lookups
 
-    def finder(self, tenant: str) -> Finder:
+    def finder(self, tenant: str, *, patient: bool = True) -> Finder:
         if self.store is not None:
             from oikko_email.saas.evidence_store import StoredWeb
             from oikko_email.saas.suppression_store import SuppressionStore
@@ -164,7 +189,7 @@ class Services:
                 web = StoredWeb(self.store, self.web, SuppressionStore(self.store).match)
         else:
             patterns, web = self._memory_patterns, self.web
-        return Finder(self.verifier(tenant), patterns=patterns, web=web)
+        return Finder(self.verifier(tenant, patient=patient), patterns=patterns, web=web)
 
     def health(self, max_age_s: float = 60) -> HealthReport:
         if self.fixture is not None:

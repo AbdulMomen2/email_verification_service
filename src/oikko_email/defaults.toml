@@ -48,6 +48,7 @@ domain_cooloff_min = 60
 [pacing]
 global_sessions = 8
 default_domain_sessions_per_min = 1
+max_wait_s = 2  # queued rows go back to the queue rather than wait longer than this
 breaker_threshold = 5
 breaker_cooldown_min = 30
 rate_limit_backoff_min = 15

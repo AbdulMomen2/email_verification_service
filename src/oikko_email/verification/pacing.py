@@ -24,6 +24,14 @@ class CircuitOpen(Exception):
     """The destination is paused after repeated refusals."""
 
 
+class Deferred(Exception):
+    """Not our turn yet. Nobody was asked; try again in `seconds`."""
+
+    def __init__(self, seconds: float) -> None:
+        super().__init__(f"wait {seconds:.1f}s")
+        self.seconds = seconds
+
+
 def _pacing(key: str, default):
     return settings.get(f"pacing.{key}", default)
 
@@ -101,8 +109,12 @@ class Pacer:
     # ----- sessions -----------------------------------------------------------
 
     @contextmanager
-    def slot(self, domain: str, provider: str = "other") -> Iterator[None]:
-        """Hold a session slot for `domain`, honoring the bucket, caps and breakers."""
+    def slot(
+        self, domain: str, provider: str = "other", max_wait: float | None = None
+    ) -> Iterator[None]:
+        """Hold a session slot for `domain`, honoring the bucket, caps and breakers.
+
+        With `max_wait`, a longer wait raises `Deferred` instead of blocking the caller."""
         provider_key = f"provider:{provider}"
         if self.is_open(domain) or self.is_open(provider_key):
             raise CircuitOpen(domain)
@@ -112,10 +124,16 @@ class Pacer:
             provider_gate = self._provider.setdefault(
                 provider, threading.BoundedSemaphore(self.settings.provider_sessions)
             )
-        with self._global, provider_gate, domain_gate:
+        with (
+            _held(self._global, max_wait),
+            _held(provider_gate, max_wait),
+            _held(domain_gate, max_wait),
+        ):
             with self._lock:
                 now = self._clock()
                 start = max(now, self._next_start.get(domain, now))
+                if max_wait is not None and start - now > max_wait:
+                    raise Deferred(start - now)
                 self._next_start[domain] = start + interval
                 wait = start - now
             if wait > 0:
@@ -158,3 +176,13 @@ class Pacer:
             # Refusals across many domains of one provider mean our IP is the problem.
             if self._failures[provider_key] >= 2 * self.settings.breaker_threshold:
                 self._trip(provider_key, self.settings.breaker_cooldown_s)
+
+
+@contextmanager
+def _held(gate: threading.BoundedSemaphore, max_wait: float | None) -> Iterator[None]:
+    if not gate.acquire(timeout=max_wait):
+        raise Deferred(max(max_wait or 0, 2.0))
+    try:
+        yield
+    finally:
+        gate.release()
