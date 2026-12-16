@@ -24,7 +24,7 @@ ACTIONS = (
     "sign_in", "password_changed", "workspace_updated", "list_created", "list_renamed",
     "list_stopped", "list_resumed", "list_deleted", "list_exported", "results_exported",
     "results_deleted", "addresses_blocked", "addresses_unblocked", "blocked_exported",
-    "bounces_reported", "opt_outs_added", "health_checked",
+    "bounces_reported", "opt_outs_added", "health_checked", "webhook_changed", "webhook_removed",
 )  # fmt: skip
 ADDRESS = re.compile(r"[^\s@]+@[^\s@]+")
 

@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from oikko_email.pipeline.estimate import count_rows
+from oikko_email.saas import webhook_store
 from oikko_email.saas.credit_store import available, charge, paid
 from oikko_email.saas.limits_store import judge, pause
 
@@ -234,6 +236,7 @@ class TaskQueue:
                 " WHERE id = %s AND status = 'running'",
                 (error, job["id"]),
             )
+            webhook_store.record(connection, job["id"])
 
     # ----- checking ---------------------------------------------------------------
 
@@ -338,6 +341,7 @@ class TaskQueue:
                 "UPDATE list_jobs SET processed = processed + %s, updated_at = now() WHERE id = %s",
                 (len(new), job_id),
             )
+            count_rows(connection, len(answered))
             judge(connection, job_id, final)
             _refresh(connection, job_id)
         return new
@@ -354,6 +358,7 @@ def _wait_for_credits(connection, tenant: str, job_id, held: int) -> None:
         " ready_at = NULL, updated_at = now() WHERE id = %s",
         (job_id,),
     )
+    webhook_store.record(connection, job_id)
 
 
 def _task(row: dict) -> Task:
@@ -434,3 +439,5 @@ def _refresh(connection, job_id) -> None:
         (status, stage, left["due"], left["due"] if status == "retry_wait" else None,
          status == "retry_wait", status == "completed", job_id),
     )  # fmt: skip
+    if status == "completed":
+        webhook_store.record(connection, job_id)

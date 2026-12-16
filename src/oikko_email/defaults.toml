@@ -88,6 +88,9 @@ isotonic_min_samples = 1000
 drift_alert_points = 3
 refit = "monthly"
 
+[queue]
+rows_per_minute = 60  # assumed speed until some work has been measured
+
 [abuse]
 # A list is stopped when, of its first `min_rows_before_check` addresses that a mail server was
 # asked about, more than this share does not exist. The spec says 0.30; half is used because

@@ -10,6 +10,7 @@ import re
 from collections.abc import Callable
 from dataclasses import asdict
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -24,14 +25,17 @@ from oikko_email.ingest import IngestError, Mapping, detect_mapping, read_table
 from oikko_email.pipeline.export import csv_lines, stream_csv
 from oikko_email.pipeline.lookups import new_request_id
 from oikko_email.pipeline.store import ListRefused, ListStore
+from oikko_email.pipeline.summary import summarize
 from oikko_email.saas.audit_store import ACTIONS, AuditStore
 from oikko_email.saas.credit_store import CreditStore, NoCredits
 from oikko_email.saas.health_store import HealthStore
+from oikko_email.saas.idempotency import idempotent_route
 from oikko_email.saas.limits_store import LimitReached, LimitStore
 from oikko_email.saas.pacing_store import EgressStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
 from oikko_email.saas.verification_store import AttemptStore, claim_task
+from oikko_email.saas.webhook_store import WebhookError, WebhookStore, check_url, public_address
 from oikko_email.verification.address import inspect_address
 
 MAX_IMPORT = 64 * 1024 * 1024
@@ -117,8 +121,13 @@ class FindIn(BaseModel):
         return self
 
 
-class JobIn(FreshnessIn):
-    import_id: UUID
+class WebhookIn(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+class PlanIn(FreshnessIn):
+    """What to do with an upload."""
+
     job_type: Literal["verify", "find", "find_missing"] = Field(
         default="find_missing",
         description="`find_missing` is the normal job: verify the emails that are there,"
@@ -128,6 +137,10 @@ class JobIn(FreshnessIn):
         default=False, description="Do not use the emails in the file; find every address."
     )
     mapping: dict[str, int | str | None] | None = None
+
+
+class JobIn(PlanIn):
+    import_id: UUID
     name: str = Field(default="", max_length=160)
 
 
@@ -225,7 +238,11 @@ class HistoryIn(BaseModel):
 def create_services_router(
     services, tenant_of: Callable, *, prefix: str, tags: list[str] | None = None
 ) -> APIRouter:
-    router = APIRouter(prefix=prefix, tags=tags or ["Finder and verifier"])
+    router = APIRouter(
+        prefix=prefix,
+        tags=tags or ["Finder and verifier"],
+        route_class=idempotent_route(lambda: services.store),
+    )
     Tenant = Annotated[str, Depends(tenant_of)]
 
     def recorder(request: Request, tenant: Tenant) -> Callable:
@@ -520,12 +537,8 @@ def create_services_router(
             "warnings": table.warnings,
         }
 
-    @router.post("/list-jobs", status_code=201, operation_id="createListJob")
-    async def create_job(body: JobIn, tenant: Tenant, audit: Audit) -> dict:
-        store = lists()
-        imported = await run_in_threadpool(store.get_import, tenant, body.import_id)
-        if imported is None:
-            raise HTTPException(404, "Import not found")
+    def chosen(imported: dict, body: PlanIn) -> Mapping:
+        """The columns to use, or 422 when the job cannot be done with them."""
         columns = imported["columns"]
         if body.mapping is not None:
             try:
@@ -550,6 +563,32 @@ def create_services_router(
                 422,
                 "Choose an email column, or a name column and a company, website or domain column",
             )
+        return mapping
+
+    @router.post("/imports/{import_id}/summary", operation_id="summarizeImport")
+    async def import_summary(import_id: UUID, body: PlanIn, tenant: Tenant) -> dict:
+        """What a list would cost at most, what is in it, and when it would be done."""
+        imported = await run_in_threadpool(
+            lambda: lists().get_import(tenant, import_id, content=True)
+        )
+        if imported is None:
+            raise HTTPException(404, "Import not found")
+        mapping = chosen(imported, body)
+        found = await run_in_threadpool(
+            summarize, services.store, tenant, bytes(imported["content"]), mapping, body.job_type
+        )
+        estimate = await run_in_threadpool(
+            services.estimator().for_new, tenant, found["leads"], found["to_check"]
+        )
+        return {**found, "estimate": estimate if found["to_check"] else None}
+
+    @router.post("/list-jobs", status_code=201, operation_id="createListJob")
+    async def create_job(body: JobIn, tenant: Tenant, audit: Audit) -> dict:
+        store = lists()
+        imported = await run_in_threadpool(store.get_import, tenant, body.import_id)
+        if imported is None:
+            raise HTTPException(404, "Import not found")
+        mapping = chosen(imported, body)
         await need_credits(tenant)
         name = body.name or imported["filename"] or "Untitled list"
         job = await spend(
@@ -569,11 +608,16 @@ def create_services_router(
     async def list_jobs(tenant: Tenant) -> list[dict]:
         return await run_in_threadpool(lists().list_jobs, tenant)
 
+    def with_estimate(tenant: str, job: dict) -> dict:
+        going = job["status"] in {"queued", "running"}
+        estimate = services.estimator().for_list(tenant, job["id"]) if going else None
+        return {**job, "estimate": estimate}
+
     async def owned(tenant: str, job_id: UUID) -> dict:
         job = await run_in_threadpool(lists().get_job, tenant, job_id)
         if job is None:
             raise HTTPException(404, "Job not found")
-        return job
+        return await run_in_threadpool(with_estimate, tenant, job)
 
     @router.get("/list-jobs/{job_id}", operation_id="getListJob")
     async def get_job(job_id: UUID, tenant: Tenant) -> dict:
@@ -616,6 +660,7 @@ def create_services_router(
                 job = await run_in_threadpool(lists().get_job, tenant, job_id)
                 if job is None:
                     return
+                job = await run_in_threadpool(with_estimate, tenant, job)
                 snapshot = json.dumps(job, default=str)
                 if snapshot != last:
                     yield f"event: progress\ndata: {snapshot}\n\n"
@@ -744,6 +789,41 @@ def create_services_router(
         await threaded(run_health, services, "manual")
         await run_in_threadpool(audit, "health_checked")
         return await run_in_threadpool(HealthStore(services.store).history, services.mode, 7)
+
+    @router.get("/webhook", operation_id="getWebhook")
+    async def webhook(tenant: Tenant) -> dict:
+        """Where list events go, and how the last one went."""
+        database()
+        return await run_in_threadpool(WebhookStore(services.store, tenant).show)
+
+    @router.put("/webhook", operation_id="setWebhook")
+    async def set_webhook(body: WebhookIn, tenant: Tenant, audit: Audit) -> dict:
+        """Returns a new signing secret. It is not shown again."""
+        database()
+        try:
+            address = check_url(body.url)
+            parts = urlsplit(address)
+            await run_in_threadpool(public_address, parts.hostname, parts.port or 443)
+        except WebhookError as error:
+            raise HTTPException(422, str(error)) from None
+        secret = await run_in_threadpool(WebhookStore(services.store, tenant).set, address)
+        await run_in_threadpool(audit, "webhook_changed", parts.hostname)
+        return {"url": address, "secret": secret}
+
+    @router.delete("/webhook", status_code=204, operation_id="removeWebhook")
+    async def remove_webhook(tenant: Tenant, audit: Audit) -> None:
+        database()
+        await run_in_threadpool(WebhookStore(services.store, tenant).remove)
+        await run_in_threadpool(audit, "webhook_removed")
+
+    @router.post("/webhook/test", status_code=202, operation_id="testWebhook")
+    async def test_webhook(tenant: Tenant) -> dict:
+        """Send a test event; `GET /webhook` shows how it went."""
+        database()
+        if not await run_in_threadpool(claim_task, services.store, f"webhook:{tenant}", 5):
+            raise HTTPException(429, "A test was sent a moment ago. Try again shortly.")
+        await run_in_threadpool(WebhookStore(services.store, tenant).test)
+        return {"sent": True}
 
     @router.get("/limits", operation_id="getLimits")
     async def limits(tenant: Tenant) -> dict:

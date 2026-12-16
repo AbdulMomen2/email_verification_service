@@ -146,11 +146,13 @@ class JobStore:
     def migrate(self) -> None:
         from oikko_email.jobs.bulk import MIGRATION as BULK_MIGRATION
         from oikko_email.jobs.workspace_access import MIGRATION as ACCESS_MIGRATION
+        from oikko_email.pipeline.estimate import MIGRATION as RATE_MIGRATION
         from oikko_email.pipeline.queue import MIGRATION as QUEUE_MIGRATION
         from oikko_email.saas.audit_store import MIGRATION as AUDIT_MIGRATION
         from oikko_email.saas.credit_store import MIGRATION as CREDIT_MIGRATION
         from oikko_email.saas.evidence_store import MIGRATION as EVIDENCE_MIGRATION
         from oikko_email.saas.health_store import MIGRATION as HEALTH_MIGRATION
+        from oikko_email.saas.idempotency import MIGRATION as REQUESTS_MIGRATION
         from oikko_email.saas.limits_store import MIGRATION as LIMITS_MIGRATION
         from oikko_email.saas.pacing_store import MIGRATION as PACING_MIGRATION
         from oikko_email.saas.schema import MIGRATION as APP_MIGRATION
@@ -160,6 +162,7 @@ class JobStore:
         from oikko_email.saas.verification_store import ensure_partitions
         from oikko_email.saas.verifier_store import LIST_MIGRATION
         from oikko_email.saas.verifier_store import MIGRATION as VERIFIER_MIGRATION
+        from oikko_email.saas.webhook_store import MIGRATION as LIST_WEBHOOK_MIGRATION
 
         with self._database.connect() as connection:
             connection.execute("SELECT pg_advisory_xact_lock(507694411)")
@@ -183,6 +186,9 @@ class JobStore:
             connection.execute(PACING_MIGRATION)
             connection.execute(SHARED_MIGRATION)
             connection.execute(LIMITS_MIGRATION)
+            connection.execute(RATE_MIGRATION)
+            connection.execute(REQUESTS_MIGRATION)
+            connection.execute(LIST_WEBHOOK_MIGRATION)
             connection.execute(SUPPRESSION_MIGRATION)
             connection.execute(VERIFICATION_MIGRATION)
             connection.execute(EVIDENCE_MIGRATION)

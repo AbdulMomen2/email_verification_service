@@ -51,6 +51,7 @@ class Services:
         self._health: tuple[float, HealthReport] | None = None
         self._routing = fixture_lookup if fixture else make_lookup()
         self._lookups = None
+        self._estimator = None
         self._untrusted: tuple[float, set[str]] | None = None
 
     def _make_pacer(self):
@@ -175,6 +176,18 @@ class Services:
     def refresh_trust(self) -> None:
         with self._lock:
             self._untrusted = None
+
+    def estimator(self):
+        """When lists will be done; needs the database."""
+        from oikko_email.pipeline.estimate import Estimator
+        from oikko_email.saas.pacing_store import EgressStore
+
+        with self._lock:
+            if self._estimator is None:
+                capped = isinstance(self.pacer, Pacer) is False
+                addresses = EgressStore(self.store).all if capped else list
+                self._estimator = Estimator(self.store, addresses)
+            return self._estimator
 
     def lookups(self):
         """Single lookups with a time budget; needs the database."""

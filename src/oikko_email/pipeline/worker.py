@@ -8,6 +8,7 @@ import time
 from oikko_email.pipeline.maintenance import run_maintenance
 from oikko_email.pipeline.runner import run_once
 from oikko_email.pipeline.store import ListStore
+from oikko_email.saas.webhook_store import deliver_next
 
 logger = logging.getLogger(__name__)
 MAINTENANCE_S = 60  # how often to look; each task has its own interval
@@ -22,6 +23,7 @@ def loop(lists: ListStore, services, name: str, stopped: threading.Event, idle_s
                 run_maintenance(services)
             # Someone is waiting for a single lookup, so those go first.
             worked = services.lookups().run_due() or run_once(lists, services, name)
+            worked = deliver_next(services.store) or worked
         except Exception:  # database outages must not kill the worker
             logger.exception("list_worker_error worker=%s", name)
             worked = False

@@ -5,6 +5,7 @@ refused question costs our sending addresses reputation.
 """
 
 from oikko_email import settings
+from oikko_email.saas import webhook_store
 
 MIGRATION = """
 CREATE TABLE IF NOT EXISTS workspace_limits (
@@ -155,3 +156,4 @@ def pause(connection, job_id, reason: str) -> None:
         " AND status IN ('running', 'retry_wait')",
         (reason, job_id),
     )
+    webhook_store.record(connection, job_id)

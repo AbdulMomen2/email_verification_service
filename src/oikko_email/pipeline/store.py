@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from oikko_email.ingest import Mapping, Table
+from oikko_email.pipeline.advice import advice, grouped
 from oikko_email.saas.limits_store import LimitStore
 from oikko_email.saas.result_filter import NO_FILTER, ResultFilter, order_by, status_now
 from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
@@ -280,7 +281,8 @@ class ListStore:
         for row in found:
             row["retry_at"] = row["retry_at"].isoformat() if row["retry_at"] else None
         # R9: an address suppressed after the check is never shown or exported.
-        return mask_suppressed(SuppressionStore(self.store, tenant), found)
+        shown = mask_suppressed(SuppressionStore(self.store, tenant), found)
+        return [{**row, "send": advice(row["status"])} for row in shown]
 
     def count_rows(self, tenant: str, job_id: UUID, filters: ResultFilter) -> int:
         where, params = self._where(tenant, job_id, filters, None)
@@ -315,6 +317,7 @@ def _public(job: dict) -> dict:
         if job.get(key) is not None:
             job[key] = job[key].isoformat()
     total = job.get("total") or 0
+    job["groups"] = grouped(job.get("counts", {}))
     job["percent"] = round(100 * job.get("processed", 0) / total, 1) if total else 100.0
     return job
 
