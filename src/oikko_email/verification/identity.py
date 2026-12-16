@@ -141,6 +141,15 @@ def check_health(
     return HealthReport(ready, public_ip, tuple(checks))
 
 
+def listed_on() -> str | None:
+    """Why probing should stop: this address is on a blocklist. None when it is clean."""
+    ip = _public_ip()
+    if ip is None:
+        return None
+    listed = [c.detail for c in _blocklists(ip, default_query) if c.status in {"fail", "warn"}]
+    return listed[0] if listed else None
+
+
 def _public_ip() -> str | None:
     """Ask Google's and OpenDNS's authoritative servers which address the query came from."""
     for name, kind, servers in (

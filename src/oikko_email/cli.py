@@ -108,6 +108,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     mode = bench.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="Probe real mail servers.")
     mode.add_argument("--fixture", action="store_true", help="Use the loopback fixture.")
+    prove = commands.add_parser(
+        "prove", help="Measure the finder and verifier on real companies, within hard limits."
+    )
+    prove.add_argument("part", choices=("finder", "verifier"))
+    prove.add_argument("people", type=Path, help="List with names and company domains.")
+    prove.add_argument("--folder", type=Path, required=True, help="Private folder for results.")
+    prove.add_argument("--dry-run", action="store_true", help="DNS and websites only.")
+    prove.add_argument("--limit", type=int, help="Stop after this many people or addresses.")
+    prove.add_argument("--retry", action="store_true", help="Ask again where no answer is final.")
+    prove.add_argument("--own", type=Path, help="Mailboxes you own, one per line.")
+    prove.add_argument("--per-company", type=int, default=8, help="Recipient checks per company.")
+    prove.add_argument("--total", type=int, default=700, help="Recipient checks in total.")
     bulk = commands.add_parser("verify-file", help="Generate email-only reports.")
     bulk.add_argument("input", type=Path)
     bulk.add_argument("--email-column", default="Official Business Email")
@@ -162,6 +174,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _with_services(args)
         elif args.command == "suppression":
             return _suppression(args)
+        elif args.command == "prove":
+            return _prove(args)
         elif args.command == "canaries":
             return _canaries()
         elif args.command == "mcp":
@@ -255,6 +269,49 @@ def _benchmark(args) -> int:
             print("Error: set OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM.", file=sys.stderr)
             return 2
         report = run_benchmark(cases, Verifier(prober=SmtpProber(identity) if identity else None))
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def _prove(args) -> int:
+    from oikko_email.proof.runner import ProofServices, Run, company_of, read_people, summary
+    from oikko_email.verification.identity import listed_on
+
+    identity = None if args.dry_run else identity_from_environment()
+    if identity is None and not args.dry_run:
+        raise ValueError("Set OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM, or use --dry-run")
+    people = read_people(args.people)
+    own = [line.strip() for line in args.own.read_text().splitlines()] if args.own else []
+    own = [email for email in own if email]
+    domains = {company_of(person) for person in people} - {None}
+    domains |= {email.rsplit("@", 1)[1] for email in own}
+    args.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    store = _job_store()
+    if store is None:
+        raise ValueError("Set OIKKO_JOBS_DSN to a database used only for this")
+    store.migrate()
+    services = ProofServices(
+        store,
+        domains,
+        args.folder,
+        identity=identity,
+        per_domain=args.per_company,
+        total=args.total,
+    )
+    folder = args.folder / "dry-run" if args.dry_run else args.folder
+    folder.mkdir(mode=0o700, exist_ok=True)
+    run = Run(services, people, folder, check_ip=lambda: None if args.dry_run else listed_on())
+    if args.part == "finder":
+        entries = run.find(args.limit, args.retry)
+    else:
+        entries = run.verify(run.cases(own), args.limit, args.retry)
+    guard = services.guard
+    report = {
+        "done_now": len(entries),
+        "statuses": dict(summary(entries)),
+        "recipient_checks": sum(guard.used.values()) if guard else 0,
+        "stopped": guard.stopped if guard else None,
+    }
     print(json.dumps(report, indent=2))
     return 0
 
