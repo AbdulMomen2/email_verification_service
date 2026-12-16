@@ -3,6 +3,7 @@ import { api } from "../lib/api.js";
 import { initials } from "./marks.jsx";
 import { ListNotices } from "./listActions.jsx";
 import { ConnectionBar, HealthContext, ServiceBar } from "./connection.jsx";
+import { CreditsLink, CreditsProvider } from "./credits.jsx";
 import { cx, IconButton, Menu, useLoad, useSetting, useToast } from "./kit.jsx";
 
 const NAV = [
@@ -48,7 +49,7 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
     </Menu>
   );
   return (
-    <HealthContext.Provider value={{ health, error, reload }}>
+    <HealthContext.Provider value={{ health, error, reload }}><CreditsProvider>
       <a href="#main" onClick={event => { event.preventDefault(); document.getElementById("main")?.focus(); }}
         className="sr-only z-50 rounded-lg bg-brand-600 px-3 py-2 text-white focus:not-sr-only focus:fixed focus:left-2 focus:top-2">Skip to content</a>
       <div className="flex h-dvh flex-col">
@@ -68,11 +69,11 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
                 );
               })}
             </nav>
-            <div className="hidden lg:block">{account}</div>
+            <div className="hidden flex-col items-center gap-2 lg:flex"><CreditsLink className="px-1" />{account}</div>
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4 lg:hidden">
-              <span className="truncate text-sm font-semibold">{user.workspace_name}</span>{account}
+              <span className="truncate text-sm font-semibold">{user.workspace_name}</span><span className="flex shrink-0 items-center gap-2"><CreditsLink />{account}</span>
             </div>
             <main id="main" tabIndex={-1} className="min-h-0 flex-1 outline-none">{children}</main>
           </div>
@@ -80,7 +81,7 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
           <ListNotices section={section} openId={openId} />
         </div>
       </div>
-    </HealthContext.Provider>
+    </CreditsProvider></HealthContext.Provider>
   );
 }
 

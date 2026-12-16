@@ -20,6 +20,7 @@ VERIFY_COLUMNS = (
     ("oikko_reasons", "reasons"),
     ("oikko_final", "final"),
     ("oikko_verified_at", "verified_at"),
+    ("oikko_credits", "credits"),
 )
 FIND_COLUMNS = (
     ("oikko_found_email", "email"),
@@ -50,6 +51,7 @@ def _cell(value) -> str:
 
 
 def result_cells(result: dict, job_type: str) -> list[str]:
+    result = {**result, "credits": int(bool(result.get("billable")))}
     if job_type == "verify":
         return [_cell(result.get(key)) for _, key in VERIFY_COLUMNS]
     if result.get("mode") == "verify":
@@ -64,6 +66,7 @@ def result_cells(result: dict, job_type: str) -> list[str]:
     cells = [_cell(find.get(key)) for _, key in FIND_COLUMNS]
     cells.append(_cell(verification.get("status")))
     cells.append(_cell(verification.get("sub_status")))
+    cells.append(_cell(result["credits"]))
     return cells
 
 
@@ -74,6 +77,7 @@ def header(columns: list[str], job_type: str) -> list[str]:
         extra = [name for name, _ in FIND_COLUMNS] + [
             "oikko_verifier_status",
             "oikko_verifier_sub_status",
+            "oikko_credits",
         ]
     return [_cell(column) for column in columns] + extra
 

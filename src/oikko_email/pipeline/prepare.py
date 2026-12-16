@@ -13,6 +13,7 @@ from oikko_email.ingest import Mapping, Record, read_table, records
 from oikko_email.pipeline.people import query_of
 from oikko_email.pipeline.queue import Outcome, Task, TaskQueue
 from oikko_email.verification.retry import next_retry, settled
+from oikko_email.verification.verdict import Status
 
 logger = logging.getLogger(__name__)
 SLICE = 500
@@ -22,6 +23,11 @@ COMPANY = ("domain", "website", "company")
 
 def wants_verify(job_type: str, values: dict[str, str]) -> bool:
     return job_type == "verify" or (job_type == "find_missing" and bool(values.get("email")))
+
+
+def replaceable(job_type: str, values: dict[str, str]) -> bool:
+    """When the email of this row is invalid, can the finder look for the right one?"""
+    return job_type == "find_missing" and bool(values.get("full_name") or values.get("first_name"))
 
 
 def identity(job_type: str, values: dict[str, str]) -> tuple | None:
@@ -132,6 +138,9 @@ def screen(kind, recs: list[Record], services, tenant, max_age) -> list[tuple[st
     emails = [recs[i].values.get("email", "") for i in places]
     results = services.bulk_verifier(tenant, emails).screen(emails, max_age_days=max_age)
     for place, result in zip(places, results, strict=True):
+        wrong = result is not None and result.status == Status.INVALID
+        if wrong and replaceable(kind, recs[place].values):
+            continue  # the finder looks for the right address
         if result is not None:
             answers[place] = (result.status.value, {**result.to_dict(), "mode": "verify"})
     return answers

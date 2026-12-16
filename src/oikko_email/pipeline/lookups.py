@@ -8,12 +8,14 @@ spec 5.4 until there is a final answer. `GET /lookups/{request_id}` returns it.
 
 import logging
 from concurrent.futures import Future, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from oikko_email import settings
 from oikko_email.finder.engine import FindResult, PersonQuery
+from oikko_email.saas.credit_store import CreditStore
 from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
 from oikko_email.saas.verification_store import LookupStore
 from oikko_email.verification.address import inspect_address
@@ -41,19 +43,58 @@ class Lookups:
     # ----- request side ---------------------------------------------------------
 
     def verify(self, tenant: str, email: str, max_age_days: float | None = None) -> dict:
-        # Cached, suppressed and malformed addresses answer here, even when every
-        # background thread is busy.
-        quick = self.services.verifier(tenant).quick(email, max_age_days=max_age_days)
-        if quick is not None:
-            payload = {"email": email, "max_age_days": max_age_days}
-            return self.track("verify", tenant, payload, quick.to_dict())
-        return self._lookup("verify", tenant, {"email": email, "max_age_days": max_age_days})
+        payload = {"email": email, "max_age_days": max_age_days}
+        request_id = self._hold(tenant, 1)[0]
+        with self._released_on_error(tenant, [request_id]):
+            # Cached, suppressed and malformed addresses answer here, even when every
+            # background thread is busy.
+            quick = self.services.verifier(tenant).quick(email, max_age_days=max_age_days)
+            if quick is not None:
+                return self.track("verify", tenant, payload, quick.to_dict(), request_id)
+            return self._lookup("verify", tenant, payload, request_id)
 
     def find(self, tenant: str, query: PersonQuery) -> dict:
-        return self._lookup("find", tenant, asdict(query))
+        request_id = self._hold(tenant, 1)[0]
+        with self._released_on_error(tenant, [request_id]):
+            return self._lookup("find", tenant, asdict(query), request_id)
 
-    def _lookup(self, kind: str, tenant: str, payload: dict) -> dict:
-        request_id = new_request_id()
+    def verify_many(
+        self, tenant: str, emails: list[str], max_age_days: float | None = None
+    ) -> list[dict]:
+        refs = self._hold(tenant, len(emails))
+        with self._released_on_error(tenant, refs):
+            found = self.services.verifier(tenant).verify_many(emails, max_age_days=max_age_days)
+            return [
+                self.track(
+                    "verify", tenant, {"email": email, "max_age_days": max_age_days},
+                    result.to_dict(), ref,
+                )
+                for email, result, ref in zip(emails, found, refs, strict=True)
+            ]  # fmt: skip
+
+    def find_many(self, tenant: str, queries: list[PersonQuery]) -> list[dict]:
+        refs = self._hold(tenant, len(queries))
+        with self._released_on_error(tenant, refs):
+            found = self.services.finder(tenant).find_many(queries)
+            return [
+                self.track("find", tenant, asdict(query), result.to_dict(), ref)
+                for query, result, ref in zip(queries, found, refs, strict=True)
+            ]
+
+    def _hold(self, tenant: str, count: int) -> list[str]:
+        refs = [new_request_id() for _ in range(count)]
+        CreditStore(self.services.store, tenant).hold(refs)
+        return refs
+
+    @contextmanager
+    def _released_on_error(self, tenant: str, refs: list[str]):
+        try:
+            yield
+        except Exception:
+            CreditStore(self.services.store, tenant).release(refs)
+            raise
+
+    def _lookup(self, kind: str, tenant: str, payload: dict, request_id: str) -> dict:
         future = self._pool.submit(self._run, kind, tenant, payload)
         wait([future], timeout=self.budget_s)
         if future.done():
@@ -84,6 +125,8 @@ class Lookups:
             retry_at = next_retry(result, 1, now, now)
             if retry_at is None:
                 result = settled(result)
+        if retry_at is None:
+            CreditStore(self.services.store, tenant).settle(result["request_id"], result)
         self.store.create(
             result["request_id"], tenant, kind, payload, result, attempts=1, retry_at=retry_at
         )
@@ -153,9 +196,11 @@ class Lookups:
             if retry_at is None:
                 result = settled(result)
         result = {**result, "request_id": row["id"]}
+        if retry_at is None:
+            CreditStore(self.services.store, row["tenant"]).settle(row["id"], result)
         finished = self.store.save(row["id"], result, attempts=attempts, retry_at=retry_at)
         if finished and (meter := self.services.usage()):
-            meter.add(row["tenant"], "billable", int(bool(result["billable"])))
+            meter.add(row["tenant"], "credits", int(bool(result["billable"])))
             if row["kind"] == "find":
                 meter.add(row["tenant"], "finds_valid", int(result["status"] == "valid"))
 

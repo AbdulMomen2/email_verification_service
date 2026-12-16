@@ -18,6 +18,8 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from oikko_email.saas.credit_store import available, charge, paid
+
 LEASE = timedelta(minutes=5)
 PREPARE_LEASE = timedelta(minutes=2)
 MAX_ERRORS = 3
@@ -185,6 +187,15 @@ class TaskQueue:
             ).fetchone()
             if current is None or current["status"] != "running":
                 return False, set()
+            # Saved answers can be verified emails too: no more of them than can be paid for.
+            # The others join the queue and are answered when there are credits again.
+            verified = [outcome for outcome in settled if paid(outcome.result)]
+            if verified:
+                free, _ = available(connection, job["tenant"])
+                unpaid = {id(outcome) for outcome in verified[max(free, 0) :]}
+                tasks = tasks + [o.task for o in settled if id(o) in unpaid]
+                settled = [o for o in settled if id(o) not in unpaid]
+            charge(connection, job["tenant"], [o.result for o in settled], "list", str(job["id"]))
             new = _write_rows(connection, job["id"], settled)
             base = _now()
             with connection.cursor() as cursor:
@@ -223,7 +234,7 @@ class TaskQueue:
 
     def claim(self, size: int = 10) -> Batch | None:
         token = uuid4().hex
-        for _ in range(5):  # a list whose rows are all leased is skipped and looked past
+        for _ in range(50):  # lists that cannot go on right now are looked past
             with self.store.connect() as connection:
                 job = connection.execute(
                     "SELECT j.* FROM list_jobs j LEFT JOIN tenant_turns t ON t.tenant = j.tenant"
@@ -233,13 +244,17 @@ class TaskQueue:
                 ).fetchone()
                 if job is None:
                     return None
+                free, held = available(connection, job["tenant"])
+                if free <= 0:
+                    _wait_for_credits(connection, job["tenant"], job["id"], held)
+                    continue
                 rows = connection.execute(
                     # MATERIALIZED: as a plain subquery the LIMIT may run more than once.
                     "WITH next AS MATERIALIZED (SELECT row_no FROM row_tasks WHERE job_id = %s"
                     " AND due_at <= now() ORDER BY due_at, row_no LIMIT %s FOR UPDATE SKIP LOCKED)"
                     " UPDATE row_tasks t SET leased_by = %s, due_at = %s FROM next"
                     " WHERE t.job_id = %s AND t.row_no = next.row_no RETURNING t.*",
-                    (job["id"], size, token, _now() + LEASE, job["id"]),
+                    (job["id"], min(size, free), token, _now() + LEASE, job["id"]),
                 ).fetchall()
                 connection.execute(
                     "UPDATE list_jobs SET status = CASE WHEN %s THEN 'running' ELSE status END,"
@@ -289,12 +304,15 @@ class TaskQueue:
             held = {
                 row["row_no"]
                 for row in connection.execute(
-                    "SELECT row_no FROM row_tasks WHERE job_id = %s AND leased_by = %s FOR UPDATE",
+                    "SELECT row_no FROM row_tasks WHERE job_id = %s AND leased_by = %s"
+                    " AND due_at > now() FOR UPDATE",
                     (job_id, batch.token),
                 ).fetchall()
             }
             mine = [outcome for outcome in outcomes if outcome.task.row_no in held]
             answered = [o for o in mine if o.defer_until is None and not o.failed]
+            final = [o.result for o in answered if o.retry_at is None]
+            charge(connection, batch.job["tenant"], final, "list", str(job_id))
             new = _write_rows(connection, job_id, answered)
             finished = [o.task.row_no for o in answered if o.retry_at is None]
             connection.execute(
@@ -319,6 +337,19 @@ class TaskQueue:
         return new
 
 
+def _wait_for_credits(connection, tenant: str, job_id, held: int) -> None:
+    if held:  # running work may give its credits back within moments
+        connection.execute(
+            "UPDATE list_jobs SET ready_at = now() + interval '3 seconds' WHERE id = %s", (job_id,)
+        )
+        return
+    connection.execute(
+        "UPDATE list_jobs SET status = 'paused', stage = 'paused', pause_reason = 'credits',"
+        " ready_at = NULL, updated_at = now() WHERE id = %s",
+        (job_id,),
+    )
+
+
 def _task(row: dict) -> Task:
     names = ("row_no", "source_row", "fields", "cells", "domain", "namesake", "checks", "errors")
     return Task(**{name: row[name] for name in names}, first_at=row["first_at"])
@@ -339,7 +370,8 @@ def _write_rows(connection, job_id, outcomes: list[Outcome]) -> set[int]:
         task, result = outcome.task, outcome.result
         values.append((task.row_no, task.source_row, outcome, {**result, "input": task.cells}))
         for copy in copies.get(task.row_no, ()):
-            repeated = {**result, "input": copy["cells"], "duplicate_of": task.source_row}
+            repeated = {**result, "input": copy["cells"], "duplicate_of": task.source_row,
+                        "billable": False}  # fmt: skip
             values.append((copy["row_no"], copy["source_row"], outcome, repeated))
     existing = {
         row["row_no"]
@@ -378,7 +410,8 @@ def _refresh(connection, job_id) -> None:
         " j.prepared < j.total AS preparing, j.status FROM list_jobs j WHERE j.id = %s",
         (job_id,),
     ).fetchone()
-    if left["preparing"] or left["status"] not in {"running", "retry_wait"}:
+    paused = left["status"] == "paused" and left["due"] is not None
+    if left["preparing"] or paused or left["status"] not in {"running", "retry_wait", "paused"}:
         connection.execute("UPDATE list_jobs SET ready_at = %s WHERE id = %s", (None, job_id))
         return
     if left["due"] is None:
@@ -390,6 +423,7 @@ def _refresh(connection, job_id) -> None:
     connection.execute(
         "UPDATE list_jobs SET status = %s, stage = %s, ready_at = %s, retry_at = %s,"
         " retry_round = retry_round + CASE WHEN %s AND status <> 'retry_wait' THEN 1 ELSE 0 END,"
+        " pause_reason = NULL,"
         " finished_at = CASE WHEN %s THEN now() END, lease_until = NULL WHERE id = %s",
         (status, stage, left["due"], left["due"] if status == "retry_wait" else None,
          status == "retry_wait", status == "completed", job_id),

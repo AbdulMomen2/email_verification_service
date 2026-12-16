@@ -100,6 +100,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     suppress.add_argument(
         "--reason", choices=("opt_out", "complaint", "spam_trap", "data_request"), default="opt_out"
     )
+    credits = commands.add_parser("credits", help="Show or add the credits of a workspace.")
+    credits.add_argument("action", choices=("show", "add"))
+    credits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
+    credits.add_argument("amount", nargs="?", type=int, help="Negative to take credits back.")
+    credits.add_argument("--note", default="", help="Shown to the client in the history.")
     commands.add_parser("canaries", help="Check every configured provider canary now.")
     bench = commands.add_parser("benchmark", help="Measure accuracy on a labeled CSV.")
     bench.add_argument(
@@ -182,6 +187,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _with_services(args)
         elif args.command == "suppression":
             return _suppression(args)
+        elif args.command == "credits":
+            return _credits(args)
         elif args.command == "prove":
             return _prove(args)
         elif args.command == "canaries":
@@ -278,6 +285,30 @@ def _benchmark(args) -> int:
             return 2
         report = run_benchmark(cases, Verifier(prober=SmtpProber(identity) if identity else None))
     print(json.dumps(report, indent=2))
+    return 0
+
+
+def _credits(args) -> int:
+    from oikko_email.saas.credit_store import CreditStore
+
+    store = _job_store()
+    tenant = args.account
+    if "@" in tenant:
+        with store.connect() as connection:
+            row = connection.execute(
+                "SELECT w.tenant FROM app_users u JOIN app_memberships m ON m.user_id = u.id"
+                " JOIN app_workspaces w ON w.id = m.workspace_id WHERE u.email = %s",
+                (tenant.strip().lower(),),
+            ).fetchone()
+        if row is None:
+            raise ValueError("No account has this email")
+        tenant = row["tenant"]
+    credits = CreditStore(store, tenant)
+    if args.action == "add":
+        if not args.amount:
+            raise ValueError("Give the number of credits to add")
+        credits.grant(args.amount, args.note)
+    print(json.dumps(credits.balance()))
     return 0
 
 

@@ -12,7 +12,13 @@ from itertools import count
 
 from oikko_email.finder.engine import known_pairs, namesakes
 from oikko_email.pipeline.people import query_of
-from oikko_email.pipeline.prepare import outcome_of, prepare, wants_verify
+from oikko_email.pipeline.prepare import (
+    company_of,
+    outcome_of,
+    prepare,
+    replaceable,
+    wants_verify,
+)
 from oikko_email.pipeline.queue import LEASE, MAX_ERRORS, Batch, Outcome, TaskQueue
 from oikko_email.verification.pacing import Deferred
 
@@ -45,18 +51,32 @@ def handle_chunk(
             else:
                 out[index] = (result.status.value, {**result.to_dict(), "mode": "verify"})
     for index, record in enumerate(chunk):
+        wrong = None
         if out[index] is not None:
-            continue
+            if not (out[index][0] == "invalid" and replaceable(job_type, record.values)):
+                continue
+            wrong = out[index][1]
         values = record.values
         if job_type == "find_missing":
-            values = {**values, "email": ""}
+            values = {**values, "email": "", "domain": mail_domain_of(values)}
         try:
             found = finder.find(query_of(values), list_pairs=pairs, namesake=index in shared)
         except Deferred as wait:
             out[index] = (DEFERRED, {"retry_in": wait.seconds})
             continue
+        if wrong and found.email is None:
+            continue  # nobody better was found: the answer stays "this email is invalid"
         out[index] = (found.status, {**found.to_dict(), "mode": "find"})
+        if wrong:
+            out[index][1]["replaces"] = {key: wrong[key] for key in ("email", "sub_status")}
     return out
+
+
+def mail_domain_of(values: dict[str, str]) -> str:
+    """The company column, or the domain of the email in the row when there is none."""
+    if values.get("domain") or values.get("website") or values.get("company"):
+        return values.get("domain", "")
+    return company_of(values) or ""
 
 
 def list_knowledge(recs) -> tuple[list, set[int]]:
@@ -104,7 +124,7 @@ def _meter(services, tenant: str):
             "finds_valid",
             sum(o.result.get("mode") == "find" and o.status == "valid" for o in final),
         )
-        meter.add(tenant, "billable", sum(bool(o.result.get("billable")) for o in final))
+        meter.add(tenant, "credits", sum(bool(o.result.get("billable")) for o in final))
 
     return count_rows
 

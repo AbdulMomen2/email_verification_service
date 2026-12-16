@@ -27,6 +27,7 @@ export function ResultBody({ result, pending, nextCheck, failed, heading, onSugg
             : pending ? `No final answer yet. ${nextCheck ? `The next check is at ${date(nextCheck)}.` : "This page updates when it arrives."}`
               : `${subStatus(result.sub_status)}. ${meta.help}`}
         </p>
+        {result.replaces && <p className="mt-3 break-words rounded-lg border border-line px-3 py-2 text-[13px]">Replaces {result.replaces.email} from your file. {subStatus(result.replaces.sub_status)}.</p>}
         {result.did_you_mean && (
           <p className="mt-3 rounded-lg border border-line px-3 py-2 text-[13px]">
             Did you mean <button type="button" className="font-medium text-link hover:underline" onClick={() => onSuggestion(result.did_you_mean)}>{result.did_you_mean}</button>?

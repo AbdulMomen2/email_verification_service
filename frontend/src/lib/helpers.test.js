@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { countLines, guessEmailColumn, parseCsvPreview } from "./csv.js";
-import { ago, percent, primaryReason, rate, reason } from "./format.js";
+import { ago, creditLevel, percent, primaryReason, rate, reason } from "./format.js";
 import { errorMessage } from "./api.js";
 import { parseCompany, parseEmails } from "./input.js";
 import { parseRoute, withQuery } from "./router.js";
@@ -39,18 +39,26 @@ test("format helpers explain values", () => {
   assert.equal(ago(new Date(Date.now() - 3 * 3600 * 1000).toISOString()), "3 hours ago");
 });
 
+test("a low balance is noticed before it is empty", () => {
+  assert.deepEqual([0, 5, 20, 5000].map(creditLevel), ["empty", "low", "ok", "ok"]);
+});
+
 test("verifier helpers", async () => {
-  const { jobSummary, modesFor, providerLabel, stepDetail, statusMeta, subStatus, stepLabel } = await import("./verdict.js");
+  const { jobSummary, planFor, providerLabel, stepDetail, statusMeta, subStatus, stepLabel } = await import("./verdict.js");
   assert.equal(statusMeta("valid").tone, "green");
   assert.equal(statusMeta("accept_all").label, "Accept-all");
   assert.equal(subStatus("catch_all_low_confidence"), "Accept-all domain, low confidence");
   assert.equal(statusMeta("brand_new").label, "brand new");
   assert.equal(subStatus("greylisted"), "The server asked to try again later");
   assert.equal(stepLabel("catch_all_control"), "Catch-all test");
-  assert.deepEqual(modesFor({ email: 1 }).modes, ["verify"]);
-  assert.deepEqual(modesFor({ full_name: 0, website: 2 }).modes, ["find"]);
-  assert.deepEqual(modesFor({ full_name: 0, email: 1 }).modes, ["verify", "find", "find_missing"]);
-  assert.equal(modesFor({ full_name: 0, company: 1 }).nameOnlyCompany, true);
+  const plan = fields => Object.entries(planFor(fields)).filter(([, value]) => value).map(([key]) => key);
+  assert.deepEqual(plan({ email: 1 }), ["verify"]);
+  assert.deepEqual(plan({ full_name: 0, website: 2 }), ["find"]);
+  assert.deepEqual(plan({ full_name: 0, email: 1 }), ["verify", "find"]);
+  assert.deepEqual(plan({ first_name: 0, email: 1, domain: 2 }), ["verify", "find", "canIgnoreEmails"]);
+  assert.deepEqual(plan({ full_name: 0, company: 1 }), ["find", "nameOnlyCompany"]);
+  assert.deepEqual(plan({ full_name: 0, email: null }), []);
+  assert.equal(jobSummary({ status: "paused", total: 10, processed: 4 }), "Paused at 4 of 10 rows");
   assert.equal(jobSummary({ status: "completed", total: 1, processed: 1, counts: { valid: 1 } }), "1 row, 1 valid");
   assert.equal(jobSummary({ status: "failed", total: 10, processed: 4 }), "Stopped at 4 of 10 rows");
   assert.equal(providerLabel("microsoft365"), "Microsoft 365");

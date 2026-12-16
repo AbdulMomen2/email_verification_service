@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from "react";
 import { api, download } from "../lib/api.js";
 import { ago, date, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
-import { jobActive, MODES, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
+import { jobActive, jobPaused, MODES, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
 import { Confidence, Facts, Section, StatusBadge } from "../ui/evidence.jsx";
 import { OpenCell } from "../ui/grid.jsx";
+import { AddCredits, creditsChanged } from "../ui/credits.jsx";
 import { Button, Drawer, Empty, ErrorNote, LinkButton, Loading, Menu, Progress, useLoad, useToast } from "../ui/kit.jsx";
 import { LIST_STARTED, listName } from "../ui/listActions.jsx";
 import { ProviderMark } from "../ui/marks.jsx";
@@ -16,7 +17,8 @@ import { Results, useResults } from "../ui/Results.jsx";
 function useJob(id, stamp) {
   const loaded = useLoad(() => api(`/svc/list-jobs/${id}`), [id, stamp]);
   const { reload, setData } = loaded;
-  const active = jobActive(loaded.data);
+  // A paused list goes on by itself when credits are added.
+  const active = jobActive(loaded.data) || jobPaused(loaded.data);
   const [streaming, setStreaming] = useState(false);
   useEffect(() => {
     if (!active || typeof EventSource === "undefined") return undefined;
@@ -43,12 +45,16 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
   const [busy, setBusy] = useState("");
   const view = useResults(route, { path: `/svc/list-jobs/${id}/rows`, facets: `/svc/list-jobs/${id}/facets`, size: 100, deps: [job?.processed, job?.status] });
   const { rows, selected } = view;
+  useEffect(() => { creditsChanged(); }, [job?.processed, job?.status]);
+  // The sidebar follows at once instead of at its next poll.
+  useEffect(() => { if (job?.status) onListChange(); }, [job?.status, onListChange]);
   const openRow = useCallback(row => setQuery({ open: row.row_no + 1 }), []);
 
   if (error?.status === 404) return <Empty title="This list was deleted" action={<LinkButton size="sm" href="#/jobs">Back to lists</LinkButton>} />;
   if (!job) return error ? <div className="p-4"><ErrorNote error={error} onRetry={reload} /></div> : <Loading />;
   const counts = job.counts || {};
   const active = jobActive(job);
+  const paused = jobPaused(job);
   const unfinished = !active && job.processed < job.total;
   const unknown = (counts.unknown || 0);
   const current = open && rows.find(row => String(row.row_no + 1) === open);
@@ -70,13 +76,14 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
   });
 
   // The email column of the file is already shown as the result, except where emails were found.
-  const sourceColumns = (job.columns || []).map((label, index) => ({ label, index })).filter(({ index }) => !(job.job_type === "verify" && index === job.mapping?.email));
+  const sourceColumns = (job.columns || []).map((label, index) => ({ label: index === job.mapping?.email ? `${label} (your file)` : label, index })).filter(({ index }) => !(job.job_type === "verify" && index === job.mapping?.email));
   const columns = [
     { key: "email", label: "Email", sort: "email", fixed: true, render: row => <OpenCell before={<ProviderMark provider={row.result.provider_class || row.result.verification?.provider_class} />} onOpen={() => openRow(row)}>{resultEmail(row.result) || <span className="font-normal text-muted">{subStatus(row.result.sub_status) || "No email"}</span>}</OpenCell> },
     { key: "status", label: "Status", sort: "status", render: row => <StatusBadge status={row.status} pending={active && Boolean(row.retry_at)} title={subStatus(row.result.sub_status)} /> },
     { key: "confidence", label: "Confidence", sort: "confidence", render: row => <Confidence value={row.result.confidence} /> },
     ...sourceColumns.map(({ label, index }) => ({ key: `source-${index}`, label, sort: `column:${index}`, render: row => <span title={row.result.input?.[index]}>{row.result.input?.[index]}</span> })),
-    { key: "why", label: "Reason", optional: true, className: "text-muted", render: row => subStatus(row.result.sub_status) },
+    { key: "why", label: "Reason", optional: true, className: "text-muted", render: row => [row.result.duplicate_of && `Same as row ${number(row.result.duplicate_of)}`, subStatus(row.result.sub_status)].filter(Boolean).join(". ") },
+    { key: "credits", label: "Credits", optional: true, className: "text-muted", render: row => (row.result.billable ? 1 : 0) },
     { key: "provider", label: "Provider", sort: "provider", optional: true, className: "text-muted", render: row => providerLabel(row.result.provider_class || row.result.verification?.provider_class) },
     { key: "when", label: "Checked", sort: "checked", optional: true, className: "text-muted", render: row => <span title={date(row.result.verified_at)}>{row.result.verified_at ? ago(row.result.verified_at) : "—"}</span> },
   ];
@@ -90,11 +97,11 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 pt-4">
         <div className="min-w-0">
           <h2 className="truncate text-lg font-semibold">{listName(job)}</h2>
-          <p className="text-[13px] text-muted">{MODES[job.job_type]?.label}, {number(job.total)} {job.total === 1 ? "row" : "rows"}, added {date(job.created_at)}</p>
+          <p className="text-[13px] text-muted">{MODES[job.job_type]}, {number(job.total)} {job.total === 1 ? "row" : "rows"}, {number(job.credits)} {job.credits === 1 ? "credit" : "credits"} used, added {date(job.created_at)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {active && <Button size="sm" busy={busy === "cancel"} onClick={cancel}>Stop</Button>}
-          {unfinished && <Button size="sm" variant="primary" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Resume</Button>}
+          {(active || paused) && <Button size="sm" busy={busy === "cancel"} onClick={cancel}>Stop</Button>}
+          {unfinished && <Button size="sm" variant="primary" icon={RotateCw} busy={busy === "resume"} onClick={resume}>{paused ? "Continue" : "Resume"}</Button>}
           {!active && !unfinished && unknown > 0 && <Button size="sm" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Recheck {number(unknown)} unknown</Button>}
           {job.processed > 0 && <Menu label="Export" icon={Download} busy={busy === "export"} items={exportItems} />}
           <Menu label="More" items={[{ label: "Rename", icon: Pencil, onSelect: () => onAsk({ type: "rename", job }) }, { label: "Delete list", icon: Trash2, danger: true, onSelect: () => onAsk({ type: "delete", job }) }]} />
@@ -105,6 +112,11 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
         <div className="px-4 pb-3" role="status">
           <Progress value={job.processed} max={job.total} />
           <p className="mt-1.5 text-[13px] tabular-nums text-muted">{job.status === "queued" ? "Waiting to start" : job.retry_round > 0 ? "Rechecking rows that had no answer" : `${number(job.processed)} of ${number(job.total)} rows checked`}</p>
+        </div>
+      )}
+      {paused && (
+        <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">
+          <p>Paused because there are no credits left. {number(job.processed)} of {number(job.total)} rows are done. The rest is checked as soon as credits are added.</p><AddCredits />
         </div>
       )}
       {job.status === "retry_wait" && <p role="status" className="px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">{number(job.waiting)} {job.waiting === 1 ? "row is" : "rows are"} waiting on the mail server. The next check is at {date(job.retry_at)}. Everything else is ready to export.</p>}

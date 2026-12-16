@@ -46,7 +46,6 @@ REFUSALS = frozenset(
         MailboxEvidence.INFRA_ERROR,
     }
 )
-BILLABLE = frozenset({Status.VALID, Status.INVALID})
 
 
 def ttl_seconds(status: Status, sub_status: str = "") -> int | None:
@@ -640,7 +639,7 @@ class Verifier:
             retry_after_seconds=retry_after,
             final=retry_after is None or verdict.status != Status.UNKNOWN,
             # API-9: re-checking inside the cache TTL is not billed again.
-            billable=verdict.status in BILLABLE and not item.recheck,
+            billable=verdict.status == Status.VALID,
             verified_at=self.now().isoformat(timespec="seconds"),
             steps=steps,
         )

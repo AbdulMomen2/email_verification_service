@@ -78,6 +78,7 @@ export const SUB_STATUS = {
   person_required: "This row has no person’s name",
   latin_name_required: "Enter this name in Latin letters, as the person spells it",
   domain_unresolved: "No company domain found",
+  internal_error: "The check failed on our side",
 };
 
 export const subStatus = value => SUB_STATUS[value] || (value || "").replaceAll("_", " ");
@@ -101,24 +102,23 @@ export const FIELDS = [
   ["phone", "Phone"],
 ];
 
-export function modesFor(fields) {
+// What "Find & verify" can do with these columns.
+export function planFor(fields) {
   const has = key => fields[key] !== null && fields[key] !== undefined && fields[key] !== "";
   // A first name alone works too: single-name people (spec NAME-10).
   const name = has("full_name") || has("first_name");
-  const direct = has("domain") || has("website") || has("email");
-  const modes = [];
-  if (has("email")) modes.push("verify");
-  if (name && (direct || has("company"))) modes.push("find");
-  if (modes.includes("verify") && modes.includes("find")) modes.push("find_missing");
-  // Only a company name: domains are guessed and confirmed, which finds fewer people.
-  return { modes, nameOnlyCompany: name && !direct && has("company") };
+  const company = has("domain") || has("website") || has("company");
+  return {
+    verify: has("email"),
+    find: name && (company || has("email")),
+    // Without the emails there must still be something that names the company.
+    canIgnoreEmails: has("email") && name && company,
+    // Only a company name: domains are guessed and confirmed, which finds fewer people.
+    nameOnlyCompany: name && has("company") && !has("domain") && !has("website") && !has("email"),
+  };
 }
 
-export const MODES = {
-  verify: { label: "Verify emails", help: "Checks every address in the email column." },
-  find: { label: "Find emails", help: "Finds and verifies each person’s work email." },
-  find_missing: { label: "Find missing, verify the rest", help: "Verifies rows with an email and finds the others." },
-};
+export const MODES = { verify: "Verify emails", find: "Find emails", find_missing: "Find & verify" };
 
 // Statuses in the order people act on them.
 export const STATUS_ORDER = ["valid", "accept_all", "risky", "unknown", "invalid", "not_found", "do_not_mail"];
@@ -146,12 +146,15 @@ export const sourceLabel = value => (value ? SOURCE[value] || value.replaceAll("
 
 export const jobActive = job => ["queued", "running", "retry_wait"].includes(job?.status);
 
+export const jobPaused = job => job?.status === "paused";
+
 // One line about where a list stands.
 export function jobSummary(job) {
   const rows = `${number(job.total)} ${job.total === 1 ? "row" : "rows"}`;
   if (job.status === "queued") return `${rows}, waiting to start`;
   if (job.status === "running") return `${number(job.processed)} of ${rows}`;
   if (job.status === "retry_wait") return `${rows}, some being retried`;
+  if (job.status === "paused") return `Paused at ${number(job.processed)} of ${rows}`;
   if (job.status === "failed") return `Stopped at ${number(job.processed)} of ${rows}`;
   if (job.status === "cancelled" && job.processed < job.total) return `Cancelled at ${number(job.processed)} of ${rows}`;
   const good = (job.counts?.valid || 0);

@@ -3,7 +3,7 @@ import { number, percent } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
 import { Card, Empty, ErrorNote, PageHeader, Select, Skeleton, Stat, Table, useLoad } from "../ui/kit.jsx";
 
-const KINDS = [["verifications", "Emails verified"], ["finds_attempted", "People searched"], ["finds_valid", "Valid emails found"], ["billable", "Billable results"]];
+const KINDS = [["verifications", "Emails verified"], ["finds_attempted", "People searched"], ["finds_valid", "Valid emails found"], ["credits", "Credits used"]];
 
 export default function Usage({ route }) {
   const days = ["7", "30", "90", "365"].includes(route.query.days) ? route.query.days : "30";

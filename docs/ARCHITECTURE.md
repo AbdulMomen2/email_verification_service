@@ -60,3 +60,21 @@ workspace served least so far (`tenant_turns`), and within a workspace to its sm
 A leased row is due again when its lease ends, and a result counts only while its worker
 still holds the lease. So workers can be added, stopped or killed at any time. A row whose
 mail server is not due yet goes back to the queue; no worker waits for it.
+
+## Credits
+
+One credit per verified (`valid`) email, whether it was in the file or found. Everything
+else is free, as is a repeated row and the same email again in the same workspace within 30
+days. `saas/credit_store.py` holds the only copy of this rule; `billable` on a result says
+whether that result cost a credit.
+
+- A list row is charged in the transaction that saves its final result. Leased rows and open
+  lookups count as held, so running work cannot overspend the balance.
+- At zero a list is `paused`. `oikko-email credits add <account email> <amount>` adds credits
+  and the list goes on by itself. There is no payment system.
+- `[credits]` in `defaults.toml` sets the free credits, the repeat period, and the contact
+  behind "Add credits" (the button is hidden until it is set).
+
+The normal list job is `find_missing`: verify the emails that are there, find the missing
+ones, and replace the invalid ones (`replaces` keeps the original). `verify` and `find`
+remain for API users.

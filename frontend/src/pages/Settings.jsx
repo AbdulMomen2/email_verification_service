@@ -3,9 +3,10 @@ import { useState } from "react";
 import { api, download } from "../lib/api.js";
 import { ago, date, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
-import { Badge, Button, Card, cx, Empty, ErrorNote, Field, Input, PageHeader, Pagination, Select, Skeleton, Table, useLoad, useToast } from "../ui/kit.jsx";
+import { AddCredits, useCredits } from "../ui/credits.jsx";
+import { Badge, Button, Card, cx, Empty, ErrorNote, Field, Input, PageHeader, Pagination, Select, Skeleton, Stat, Table, useLoad, useToast } from "../ui/kit.jsx";
 
-const SECTIONS = [["account", "Account"], ["workspace", "Workspace"], ["activity", "Activity log"]];
+const SECTIONS = [["account", "Account"], ["workspace", "Workspace"], ["credits", "Credits"], ["activity", "Activity log"]];
 const ACTIONS = {
   sign_in: "Signed in", password_changed: "Changed password", workspace_updated: "Changed workspace settings",
   list_created: "Created list", list_renamed: "Renamed list", list_stopped: "Stopped list", list_resumed: "Resumed list", list_deleted: "Deleted list", list_exported: "Exported list",
@@ -25,9 +26,10 @@ export default function Settings({ route, user, onUser, features }) {
         ))}
       </nav>
       <div className="min-w-0 flex-1">
-        <PageHeader title={sections.find(([key]) => key === section)[1]} actions={section === "activity" && <ExportActivity action={route.query.action} />} />
+        <PageHeader title={sections.find(([key]) => key === section)[1]} actions={section === "activity" ? <ExportActivity action={route.query.action} /> : section === "credits" && <AddCredits size="md" />} />
         {section === "account" && <Account user={user} onUser={onUser} />}
         {section === "workspace" && <Workspace user={user} onUser={onUser} features={features} />}
+        {section === "credits" && <Credits route={route} />}
         {section === "activity" && <Activity route={route} />}
         {section === "profiles" && <Profiles />}
       </div>
@@ -101,6 +103,43 @@ function Workspace({ user, onUser, features }) {
         </>
       )}
     </Form>
+  );
+}
+
+const CREDIT_LINES = {
+  signup: () => "Free credits for a new workspace",
+  grant: entry => [entry.amount < 0 ? "Credits removed" : "Credits added", entry.name].filter(Boolean).join(": "),
+  lookup: () => "Single searches and API",
+  list: entry => (entry.name === "Deleted list" ? entry.name : <a href={`#/jobs/${entry.ref}`} className="font-medium text-link hover:underline">{entry.name}</a>),
+};
+
+function Credits({ route }) {
+  const page = Math.max(1, Number(route.query.page) || 1);
+  const { credits } = useCredits();
+  const { data, error, reload } = useLoad(() => api("/svc/credits/history", { query: { offset: (page - 1) * 50, limit: 50 } }), [page, credits?.balance]);
+  return (
+    <div className="space-y-4">
+      <ErrorNote error={error} onRetry={reload} />
+      {credits && (
+        <div className="grid grid-cols-2 gap-3 sm:max-w-md">
+          <Stat label="Credits left" value={credits.available} hint={credits.held ? `${number(credits.held)} set aside for running checks` : undefined} />
+          <Stat label="Price" value="1 credit" hint="per verified email" />
+        </div>
+      )}
+      <Card padded={false}>
+        {!data ? !error && <Skeleton rows={4} /> : (
+          <>
+            <Table rowKey={entry => `${entry.kind}-${entry.ref}-${entry.at}`} rows={data.entries} empty={<Empty title="No credits used yet" />}
+              columns={[
+                { key: "at", label: "Date", render: entry => <span className="whitespace-nowrap">{date(entry.at)}</span> },
+                { key: "kind", label: "Used for", render: entry => CREDIT_LINES[entry.kind]?.(entry) || entry.kind },
+                { key: "amount", label: "Credits", cellClassName: "tabular-nums", render: entry => `${entry.amount > 0 ? "+" : "−"}${number(Math.abs(entry.amount))}` },
+              ]} />
+            <Pagination page={page} size={50} total={data.total} onPage={value => setQuery({ page: value === 1 ? "" : value })} />
+          </>
+        )}
+      </Card>
+    </div>
   );
 }
 

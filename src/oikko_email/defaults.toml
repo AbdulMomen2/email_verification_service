@@ -102,8 +102,12 @@ health_days = 90  # mail health runs
 audit_months = 18  # activity log
 lookup_days = 30  # single lookups shown in the app and by GET /lookups
 
-[billing]
-accept_all_billable = false
+# One credit per verified email; every other answer is free.
+[credits]
+enforce = true
+signup = 100  # free credits of a new workspace
+contact = ""  # email or link behind "Add credits"; the button is hidden while empty
+repeat_free_days = 30  # the same email costs the same workspace nothing for this long
 
 [waterfall]  # deferred (paid); kept for the contract
 max_providers = 4

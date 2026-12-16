@@ -25,6 +25,7 @@ from oikko_email.pipeline.export import csv_lines, stream_csv
 from oikko_email.pipeline.lookups import new_request_id
 from oikko_email.pipeline.store import ListStore
 from oikko_email.saas.audit_store import ACTIONS, AuditStore
+from oikko_email.saas.credit_store import CreditStore, NoCredits
 from oikko_email.saas.health_store import HealthStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
@@ -116,7 +117,14 @@ class FindIn(BaseModel):
 
 class JobIn(FreshnessIn):
     import_id: UUID
-    job_type: Literal["verify", "find", "find_missing"]
+    job_type: Literal["verify", "find", "find_missing"] = Field(
+        default="find_missing",
+        description="`find_missing` is the normal job: verify the emails that are there,"
+        " find the missing ones, and replace the invalid ones.",
+    )
+    ignore_emails: bool = Field(
+        default=False, description="Do not use the emails in the file; find every address."
+    )
     mapping: dict[str, int | str | None] | None = None
     name: str = Field(default="", max_length=160)
 
@@ -241,15 +249,17 @@ def create_services_router(
         except TimeoutError:
             raise HTTPException(504, "Verification took too long; use a list job") from None
 
-    def track(kind: str, tenant: str, payloads: list[dict], results: list[dict]) -> list[dict]:
-        """Every result gets a request_id; unanswered ones are retried in the background."""
-        if services.store is None:
-            return [{**result, "request_id": new_request_id()} for result in results]
-        lookups = services.lookups()
-        return [
-            lookups.track(kind, tenant, payload, result)
-            for payload, result in zip(payloads, results, strict=True)
-        ]
+    async def spend(function, *args):
+        """Run something that can cost credits; none left is 402, not an error."""
+        try:
+            return await threaded(function, *args)
+        except NoCredits as shortage:
+            raise HTTPException(402, str(shortage)) from None
+
+    async def need_credits(tenant: str) -> None:
+        credits = await run_in_threadpool(CreditStore(services.store, tenant).balance)
+        if credits["enforced"] and not credits["balance"]:
+            raise HTTPException(402, str(NoCredits(1, 0)))
 
     def database() -> None:
         if services.store is None:
@@ -262,26 +272,20 @@ def create_services_router(
         """One address answers within the time budget; `final: false` means the check goes
         on and `GET /lookups/{request_id}` returns the answer."""
         max_age = body.freshness()
-        if body.email and services.store is not None:
-            payload = [
-                await run_in_threadpool(services.lookups().verify, tenant, body.email, max_age)
-            ]
-        else:
+        if services.store is None:
             emails = [body.email] if body.email else list(body.emails)
-            results = await threaded(
+            found = await threaded(
                 lambda: services.verifier(tenant).verify_many(emails, max_age_days=max_age)
             )
-            payload = await run_in_threadpool(
-                track,
-                "verify",
-                tenant,
-                [{"email": email, "max_age_days": max_age} for email in emails],
-                [result.to_dict() for result in results],
-            )
+            payload = [{**r.to_dict(), "request_id": new_request_id()} for r in found]
+        elif body.email:
+            payload = [await spend(services.lookups().verify, tenant, body.email, max_age)]
+        else:
+            payload = await spend(services.lookups().verify_many, tenant, body.emails, max_age)
         if meter := services.usage():
             await run_in_threadpool(meter.add, tenant, "verifications", len(payload))
             billable = sum(1 for result in payload if result["billable"])
-            await run_in_threadpool(meter.add, tenant, "billable", billable)
+            await run_in_threadpool(meter.add, tenant, "credits", billable)
         return (
             {"mode": services.mode, "result": payload[0]}
             if body.email
@@ -460,23 +464,19 @@ def create_services_router(
     async def find(body: FindIn, tenant: Tenant) -> dict:
         people = [body.person] if body.person else list(body.people)
         queries = [person.query() for person in people]
-        if body.person and services.store is not None:
-            payload = [await run_in_threadpool(services.lookups().find, tenant, queries[0])]
+        if services.store is None:
+            found = await threaded(services.finder(tenant).find_many, queries)
+            payload = [{**r.to_dict(), "request_id": new_request_id()} for r in found]
+        elif body.person:
+            payload = [await spend(services.lookups().find, tenant, queries[0])]
         else:
-            results = await threaded(services.finder(tenant).find_many, queries)
-            payload = await run_in_threadpool(
-                track,
-                "find",
-                tenant,
-                [asdict(query) for query in queries],
-                [result.to_dict() for result in results],
-            )
+            payload = await spend(services.lookups().find_many, tenant, queries)
         if meter := services.usage():
             await run_in_threadpool(meter.add, tenant, "finds_attempted", len(payload))
             found = sum(1 for result in payload if result["status"] == "valid")
             await run_in_threadpool(meter.add, tenant, "finds_valid", found)
             billable = sum(1 for result in payload if result["billable"])
-            await run_in_threadpool(meter.add, tenant, "billable", billable)
+            await run_in_threadpool(meter.add, tenant, "credits", billable)
         return (
             {"mode": services.mode, "result": payload[0]}
             if body.person
@@ -539,8 +539,14 @@ def create_services_router(
             raise HTTPException(
                 422, "Map a person name and a company domain, website or work email to find"
             )
-        if body.job_type == "find_missing" and not (mapping.can_find and mapping.can_verify):
-            raise HTTPException(422, "Map email, person name and company columns")
+        if body.ignore_emails and mapping.can_find:
+            mapping.fields["email"] = None
+        if body.job_type == "find_missing" and not (mapping.can_find or mapping.can_verify):
+            raise HTTPException(
+                422,
+                "Choose an email column, or a name column and a company, website or domain column",
+            )
+        await need_credits(tenant)
         name = body.name or imported["filename"] or "Untitled list"
         job = await run_in_threadpool(
             store.create_job,
@@ -583,6 +589,7 @@ def create_services_router(
     async def resume_job(job_id: UUID, tenant: Tenant, audit: Audit) -> dict:
         """Continue a stopped or failed list, or check its unknown rows again."""
         await owned(tenant, job_id)
+        await need_credits(tenant)
         if await run_in_threadpool(lists().resume, tenant, job_id) is None:
             raise HTTPException(409, "Every row in this list already has a final result")
         job = await owned(tenant, job_id)
@@ -726,6 +733,22 @@ def create_services_router(
         await threaded(run_health, services, "manual")
         await run_in_threadpool(audit, "health_checked")
         return await run_in_threadpool(HealthStore(services.store).history, services.mode, 7)
+
+    @router.get("/credits", operation_id="getCredits")
+    async def credits(tenant: Tenant) -> dict:
+        """What is left, and how much of it running work has set aside."""
+        database()
+        return await run_in_threadpool(CreditStore(services.store, tenant).balance)
+
+    @router.get("/credits/history", operation_id="listCredits")
+    async def credit_history(
+        tenant: Tenant,
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict:
+        """Credits added, and credits used per list and day."""
+        database()
+        return await run_in_threadpool(CreditStore(services.store, tenant).history, offset, limit)
 
     @router.get("/activity", operation_id="listActivity")
     async def activity(

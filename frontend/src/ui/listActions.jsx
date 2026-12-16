@@ -3,6 +3,7 @@ import { api } from "../lib/api.js";
 import { number } from "../lib/format.js";
 import { go } from "../lib/router.js";
 import { jobActive } from "../lib/verdict.js";
+import { creditsChanged } from "./credits.jsx";
 import { Button, Confirm, Dialog, Field, Input, useToast } from "./kit.jsx";
 
 export const listName = job => job.name || job.filename;
@@ -59,12 +60,14 @@ export function ListNotices({ section, openId }) {
   looking.current = section === "jobs" ? openId : null;
   const check = useCallback(async () => {
     const jobs = await api("/svc/list-jobs");
+    if (known.current.size) creditsChanged();
     for (const job of jobs) {
       const before = known.current.get(job.id);
       const ended = ["queued", "running"].includes(before) && !["queued", "running", "cancelled"].includes(job.status);
       if (ended && job.retry_round <= 1 && looking.current !== job.id) {
         const link = { label: "View list", href: `#/jobs/${job.id}` };
-        if (job.status === "failed") toast.error(`“${listName(job)}” stopped at ${number(job.processed)} of ${number(job.total)} rows`, link);
+        if (job.status === "paused") toast.error(`“${listName(job)}” is paused: no credits left`, link);
+        else if (job.status === "failed") toast.error(`“${listName(job)}” stopped at ${number(job.processed)} of ${number(job.total)} rows`, link);
         else toast.success(`“${listName(job)}” finished: ${number(job.counts?.valid || 0)} of ${number(job.total)} valid`, link);
       }
       known.current.set(job.id, job.status);

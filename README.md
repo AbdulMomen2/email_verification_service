@@ -97,6 +97,16 @@ uv run --locked oikko-email probe-health
 `probe-health` reports what is still missing. Without this identity the app runs offline:
 it checks syntax and DNS, and does not confirm mailboxes.
 
+## Credits
+
+A verified email costs a workspace 1 credit; every other result is free. New workspaces get
+100. To show or add credits:
+
+```sh
+uv run --locked oikko-email credits show client@example.com
+uv run --locked oikko-email credits add client@example.com 5000 --note "December"
+```
+
 ## Configuration
 
 Copy [.env.example](.env.example) to `.env` (gitignored, mode 600) and add

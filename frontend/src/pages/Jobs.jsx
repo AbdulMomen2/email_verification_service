@@ -2,7 +2,7 @@ import { ArrowUpDown, Download, EllipsisVertical, Pencil, Plus, Trash2 } from "l
 import { useState } from "react";
 import { api, download } from "../lib/api.js";
 import { ago } from "../lib/format.js";
-import { jobActive, jobSummary } from "../lib/verdict.js";
+import { jobActive, jobPaused, jobSummary } from "../lib/verdict.js";
 import { cx, Empty, ErrorNote, Input, LinkButton, Menu, Progress, Skeleton, useLoad, useSetting, useToast } from "../ui/kit.jsx";
 import { SplitPage } from "../ui/Shell.jsx";
 import { ListDialogs, listName } from "../ui/listActions.jsx";
@@ -15,10 +15,10 @@ const ORDER = {
   size: ["Most rows", (a, b) => b.total - a.total],
   active: ["In progress first", (a, b) => jobActive(b) - jobActive(a) || b.created_at.localeCompare(a.created_at)],
 };
-const DOT = { running: "bg-sky-500", queued: "bg-sky-500", retry_wait: "bg-amber-500", failed: "bg-rose-500", completed: "bg-emerald-500" };
+const DOT = { running: "bg-sky-500", queued: "bg-sky-500", retry_wait: "bg-amber-500", paused: "bg-amber-500", failed: "bg-rose-500", completed: "bg-emerald-500" };
 
 export default function Jobs({ route }) {
-  const { data, error, loading, reload } = useLoad(() => api("/svc/list-jobs"), [], { poll: jobs => jobs?.some(jobActive) });
+  const { data, error, loading, reload } = useLoad(() => api("/svc/list-jobs"), [], { poll: jobs => jobs?.some(job => jobActive(job) || jobPaused(job)) });
   const toast = useToast();
   const [term, setTerm] = useState("");
   const [order, setOrder] = useSetting("list-order", "newest");

@@ -29,7 +29,7 @@ The tables below are the baseline as first measured. These items have since chan
 | PROV-2 canaries | 🟡 | Engine honours untrusted providers; canary runner in Stage 2 |
 | CACHE-2 pre-send check | 🟡 | `verify_many(max_age_days=…)`; API flag in Stage 2 |
 | 5.14 TTLs | ✅ | `defaults.toml [cache_ttl_days]` (invalid 90 d, catch-all 14 d, unknown never) |
-| R10 / API-7 billable flag | 🟡 | `billable` on every result; usage meter counts it; dedupe/idempotency in Stage 4 |
+| R10 / API-7 billable flag | ✅ | `billable` is true only for a result that cost a credit; idempotency keys are still open |
 | NAME-10 single names in ingest | 🟡 | Column detection accepts a first name alone; parsing in Stage 3 |
 
 ## Stage 2 (December 16, 2026)
@@ -109,7 +109,7 @@ Legend: ✅ done · 🟡 partial · ❌ missing · ⏸ deferred. Paths are under
 | R7 refuse list-washing | ❌ | No upload heuristics |
 | R8 source lineage | ❌ | No evidence/person tables; the finder keeps only `source` |
 | R9 suppressed never returned | ❌ | Suppression exists only in the campaign layer (`campaigns/suppression.py`, plaintext CSV) |
-| R10 never bill unknown | 🟡 | `UsageMeter` counts every verification, unknown included; there is no `billable` flag |
+| R10 never bill unknown | ✅ | Only `valid` costs a credit |
 
 ### API (§2)
 | ID | State | Where / gap |
@@ -122,7 +122,7 @@ Legend: ✅ done · 🟡 partial · ❌ missing · ⏸ deferred. Paths are under
 | API-3 idempotency | 🟡 | Only the legacy bulk upload (`api/bulk.py`). Not on the services routes. |
 | API-4/5 signed webhooks, retries | 🟡 | `jobs/webhooks.py` (HMAC+timestamp) serves only legacy jobs |
 | API-6 events | ❌ | No `job.*`/`result.finalised`/`result.changed` for list jobs |
-| API-7/9 billing rules | 🟡 | Metering only; no billable flag; no dedupe/TTL rule |
+| API-7/9 billing rules | ✅ | Credits: 1 per `valid` email, repeats free for 30 days (`saas/credit_store.py`) |
 | API-8 | decided | `accept_all` is not billable |
 
 ### Finder (§4)

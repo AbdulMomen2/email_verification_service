@@ -11,6 +11,7 @@ export class ApiError extends Error {
 
 const FALLBACK = {
   0: "Can’t reach Oikko. Check your connection; nothing was changed.",
+  402: "There are not enough credits for this.",
   403: "You don’t have access to this.",
   404: "This no longer exists. It may have been deleted.",
   408: "The upload took too long. Try again on a faster connection.",

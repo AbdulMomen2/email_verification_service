@@ -2,6 +2,9 @@
 
 export const number = value => (value ?? 0).toLocaleString();
 
+// Few enough that the next list may not finish.
+export const creditLevel = left => (left <= 0 ? "empty" : left < 20 ? "low" : "ok");
+
 export function percent(part, whole, digits = 1) {
   if (!whole) return "—";
   return `${((part / whole) * 100).toFixed(digits)}%`;

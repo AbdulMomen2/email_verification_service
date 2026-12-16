@@ -87,43 +87,32 @@ class LocalBackend:
         return CURRENT_TENANT.get()
 
     def verify(self, emails: list[str], max_age_days: float | None = None) -> list[dict]:
-        if len(emails) == 1 and self.services.store is not None:
-            lookups = self.services.lookups()
-            results = [lookups.verify(self.tenant, emails[0], max_age_days)]
-        else:
-            verifier = self.services.verifier(self.tenant)
-            results = self._track(
-                "verify",
-                [{"email": email, "max_age_days": max_age_days} for email in emails],
-                [r.to_dict() for r in verifier.verify_many(emails, max_age_days=max_age_days)],
+        if self.services.store is None:
+            found = self.services.verifier(self.tenant).verify_many(
+                emails, max_age_days=max_age_days
             )
+            results = [result.to_dict() for result in found]
+        elif len(emails) == 1:
+            results = [self.services.lookups().verify(self.tenant, emails[0], max_age_days)]
+        else:
+            results = self.services.lookups().verify_many(self.tenant, emails, max_age_days)
         if meter := self.services.usage():
             meter.add(self.tenant, "verifications", len(results))
-            meter.add(self.tenant, "billable", sum(bool(r["billable"]) for r in results))
+            meter.add(self.tenant, "credits", sum(bool(r["billable"]) for r in results))
         return [summarize_verification(result) for result in results]
-
-    def _track(self, kind: str, payloads: list[dict], results: list[dict]) -> list[dict]:
-        if self.services.store is None:
-            return results
-        lookups = self.services.lookups()
-        return [
-            lookups.track(kind, self.tenant, payload, result)
-            for payload, result in zip(payloads, results, strict=True)
-        ]
 
     def find(self, people: list[dict]) -> list[dict]:
         queries = [_person(person) for person in people]
-        if len(queries) == 1 and self.services.store is not None:
+        if self.services.store is None:
+            results = [r.to_dict() for r in self.services.finder(self.tenant).find_many(queries)]
+        elif len(queries) == 1:
             results = [self.services.lookups().find(self.tenant, queries[0])]
         else:
-            found = self.services.finder(self.tenant).find_many(queries)
-            results = self._track(
-                "find", [asdict(query) for query in queries], [r.to_dict() for r in found]
-            )
+            results = self.services.lookups().find_many(self.tenant, queries)
         if meter := self.services.usage():
             meter.add(self.tenant, "finds_attempted", len(results))
             meter.add(self.tenant, "finds_valid", sum(r["status"] == "valid" for r in results))
-            meter.add(self.tenant, "billable", sum(bool(r["billable"]) for r in results))
+            meter.add(self.tenant, "credits", sum(bool(r["billable"]) for r in results))
         return [summarize_find(result) for result in results]
 
     def lookup(self, request_id: str) -> dict:
@@ -152,7 +141,12 @@ class LocalBackend:
 
     def usage(self) -> dict:
         meter = self.services.usage()
-        return meter.summary(self.tenant) if meter else {"totals": {}, "note": "no database"}
+        if not meter:
+            return {"totals": {}, "note": "no database"}
+        from oikko_email.saas.credit_store import CreditStore
+
+        credits = CreditStore(self.services.store, self.tenant).balance()
+        return {**meter.summary(self.tenant), "credits": credits}
 
     def start_job(self, content: bytes, filename: str, job_type: str, mapping: dict | None) -> dict:
         table = read_table(content, filename)

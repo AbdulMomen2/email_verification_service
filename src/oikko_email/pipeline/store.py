@@ -114,6 +114,11 @@ class ListStore:
             job = dict(row)
             job["counts"] = self._counts(connection, job_id)
             job["providers"] = self._providers(connection, job_id)
+            job["credits"] = connection.execute(
+                "SELECT coalesce(-sum(amount), 0)::bigint AS n FROM credit_ledger"
+                " WHERE tenant = %s AND kind = 'list' AND ref = %s",
+                (tenant, str(job_id)),
+            ).fetchone()["n"]
             job["waiting"] = connection.execute(
                 "SELECT count(*) AS n FROM list_job_rows WHERE job_id = %s"
                 " AND retry_at IS NOT NULL",
@@ -160,7 +165,7 @@ class ListStore:
                 "UPDATE list_jobs SET status = 'cancelled', stage = 'cancelled',"
                 " finished_at = now(), updated_at = now(), lease_until = NULL"
                 " WHERE tenant = %s AND id = %s"
-                " AND status IN ('queued', 'running', 'retry_wait')",
+                " AND status IN ('queued', 'running', 'retry_wait', 'paused')",
                 (tenant, job_id),
             )
             return cursor.rowcount == 1
@@ -185,14 +190,16 @@ class ListStore:
                 " WHERE j.tenant = %s AND j.id = %s FOR UPDATE OF j",
                 (tenant, job_id),
             ).fetchone()
-            if job is None or job["status"] not in {"completed", "failed", "cancelled"}:
+            if job is None or job["status"] not in {"completed", "failed", "cancelled", "paused"}:
                 return None
             status = "queued" if job["prepared"] < job["total"] else "running"
-            if status == "running" and not self._requeue(connection, job):
+            again = status == "running" and job["status"] != "paused"
+            if again and not self._requeue(connection, job):
                 return None
             connection.execute(
                 "UPDATE list_jobs SET status = %s, stage = %s, error = NULL, finished_at = NULL,"
-                " lease_until = NULL, retry_at = NULL, ready_at = now(), updated_at = now()"
+                " lease_until = NULL, retry_at = NULL, pause_reason = NULL, ready_at = now(),"
+                " updated_at = now()"
                 " WHERE id = %s",
                 (status, "queued" if status == "queued" else "processing", job_id),
             )

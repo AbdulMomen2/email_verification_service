@@ -6,6 +6,7 @@ import { handOff } from "../lib/handoff.js";
 import { parseEmails } from "../lib/input.js";
 import { go, setQuery } from "../lib/router.js";
 import { Button, ErrorNote, Field, LinkButton, Textarea, useToast } from "../ui/kit.jsx";
+import { creditsChanged } from "../ui/credits.jsx";
 import Lookups from "../ui/Lookups.jsx";
 import { SplitPage } from "../ui/Shell.jsx";
 
@@ -34,6 +35,7 @@ export default function Verify({ route }) {
     } finally {
       setRunning(list => list.filter(item => item !== label));
       setRefresh(value => value + 1);
+      creditsChanged();
     }
   }
 

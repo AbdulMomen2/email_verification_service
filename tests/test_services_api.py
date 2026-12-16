@@ -42,7 +42,8 @@ def store():
             " TRUNCATE suppression, lookup_requests, verification_attempts, provider_canaries;"
             " TRUNCATE verifier_domains, finder_domain_patterns;"
             " DELETE FROM app_suppressions WHERE tenant LIKE 'svc-%%';"
-            " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%'"
+            " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%';"
+            " TRUNCATE credit_accounts, credit_ledger, credit_emails, credit_holds"
         )
     return store
 
@@ -106,7 +107,7 @@ async def test_single_verify_find_domain_and_auth(client):
         "verifications": 3,
         "finds_attempted": 1,
         "finds_valid": 1,
-        "billable": 3,  # valid + invalid verifications and the valid find; risky is free
+        "credits": 2,  # the verified email and the found one; every other answer is free
     }
 
 
@@ -279,7 +280,7 @@ async def test_unfinished_lookup_is_completed_in_the_background(client, store, s
     assert done["status"] == "done" and done["next_check_at"] is None
     assert done["result"]["status"] == "unknown" and done["result"]["final"]
     usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
-    assert usage["verifications"] == 1 and not usage.get("billable")
+    assert usage["verifications"] == 1 and not usage.get("credits")
 
     history = await client.post("/api/v1/verify/history", json=body, headers=ALPHA)
     assert [item["attempt"] for item in history.json()["attempts"]] == [2, 1]
@@ -313,7 +314,7 @@ async def test_slow_server_answers_within_the_budget(client, services, kind):
     assert current["result"]["request_id"] == first["request_id"]
     await asyncio.sleep(0.1)
     usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
-    assert usage["billable"] == 1
+    assert usage["credits"] == 1
     if kind == "verify":
         # API-1: a cached answer is immediate and final, however slow the server is.
         again = (await client.post("/api/v1/verify", json=body, headers=ALPHA)).json()["result"]
