@@ -20,6 +20,7 @@ from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
 from oikko_email.saas.verification_store import LookupStore
 from oikko_email.verification.address import inspect_address
 from oikko_email.verification.engine import VerifierResult
+from oikko_email.verification.pacing import Deferred
 from oikko_email.verification.retry import next_retry, settled
 from oikko_email.verification.verdict import Status
 
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 POLL_AFTER_S = 15
 # A process that dies mid-check leaves the request pending; a worker takes over then.
 TAKEOVER = timedelta(minutes=5)
+GIVE_UP = timedelta(hours=25)  # nobody waits longer than a day for a single lookup
 
 
 def new_request_id() -> str:
@@ -67,7 +69,7 @@ class Lookups:
             return [
                 self.track(
                     "verify", tenant, {"email": email, "max_age_days": max_age_days},
-                    result.to_dict(), ref,
+                    _with_wait(result), ref,
                 )
                 for email, result, ref in zip(emails, found, refs, strict=True)
             ]  # fmt: skip
@@ -118,17 +120,13 @@ class Lookups:
         self, kind: str, tenant: str, payload: dict, result: dict, request_id: str | None = None
     ) -> dict:
         """Keep a fresh result under its request_id; schedule the rest if it is not final."""
-        result = {**result, "request_id": request_id or new_request_id()}
-        retry_at = None
-        if not result["final"]:
-            now = datetime.now(UTC)
-            retry_at = next_retry(result, 1, now, now)
-            if retry_at is None:
-                result = settled(result)
+        now = datetime.now(UTC)
+        result, retry_at, asked = _schedule(result, 0, now, now)
+        result["request_id"] = request_id or new_request_id()
         if retry_at is None:
             CreditStore(self.services.store, tenant).settle(result["request_id"], result)
         self.store.create(
-            result["request_id"], tenant, kind, payload, result, attempts=1, retry_at=retry_at
+            result["request_id"], tenant, kind, payload, result, attempts=asked, retry_at=retry_at
         )
         return result
 
@@ -174,10 +172,12 @@ class Lookups:
     def _run(self, kind: str, tenant: str, payload: dict) -> dict:
         if kind == "verify":
             verifier = self.services.verifier(tenant)
-            return verifier.verify_one(
-                payload["email"], max_age_days=payload.get("max_age_days")
-            ).to_dict()
-        return self.services.finder(tenant).find(PersonQuery(**payload)).to_dict()
+            found = verifier.verify_one(payload["email"], max_age_days=payload.get("max_age_days"))
+            return _with_wait(found)
+        try:
+            return self.services.finder(tenant).find(PersonQuery(**payload)).to_dict()
+        except Deferred as wait:
+            return {**_interim(kind, payload), "deferred_s": wait.seconds}
 
     def _finished(self, request_id: str, tenant: str, done: Future) -> None:
         try:
@@ -189,13 +189,10 @@ class Lookups:
             logger.exception("lookup_background_failed request=%s", request_id)
 
     def _settle(self, row: dict, result: dict) -> None:
-        attempts = row["attempts"] + 1
-        retry_at = None
-        if not result["final"]:
-            retry_at = next_retry(result, attempts, row["created_at"], datetime.now(UTC))
-            if retry_at is None:
-                result = settled(result)
-        result = {**result, "request_id": row["id"]}
+        result, retry_at, attempts = _schedule(
+            result, row["attempts"], row["created_at"], datetime.now(UTC)
+        )
+        result["request_id"] = row["id"]
         if retry_at is None:
             CreditStore(self.services.store, row["tenant"]).settle(row["id"], result)
         finished = self.store.save(row["id"], result, attempts=attempts, retry_at=retry_at)
@@ -215,6 +212,28 @@ class Lookups:
             logger.exception("lookup_retry_failed request=%s", row["id"])
             self.store.error(row["id"])
         return True
+
+
+def _with_wait(found: VerifierResult) -> dict:
+    result = found.to_dict()
+    if found.deferred_s is not None:
+        result["deferred_s"] = found.deferred_s
+    return result
+
+
+def _schedule(
+    result: dict, attempts: int, first: datetime, now: datetime
+) -> tuple[dict, datetime | None, int]:
+    """(result, next check, attempts so far). Waiting for our turn is not an attempt."""
+    result = dict(result)
+    wait = result.pop("deferred_s", None)
+    if wait is not None and now - first < GIVE_UP:
+        return result, now + timedelta(seconds=wait), attempts
+    attempts += 1
+    if result["final"]:
+        return result, None, attempts
+    due = next_retry(result, attempts, first, now) if wait is None else None
+    return (result if due else settled(result)), due, attempts
 
 
 def _interim(kind: str, payload: dict) -> dict:

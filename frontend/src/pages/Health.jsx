@@ -5,7 +5,7 @@ import { ago, date, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
 import { providerLabel } from "../lib/verdict.js";
 import { useHealth } from "../ui/connection.jsx";
-import { Badge, Button, Card, CopyButton, ErrorNote, Loading, PageHeader, Select, Stat, Table, useLoad, useToast } from "../ui/kit.jsx";
+import { Badge, Button, Card, CopyButton, ErrorNote, Loading, PageHeader, Progress, Select, Stat, Table, useLoad, useToast } from "../ui/kit.jsx";
 import TrendChart from "../ui/TrendChart.jsx";
 
 const RESULT = { pass: ["green", "Passed"], warn: ["amber", "Warning"], fail: ["red", "Failed"], unknown: ["slate", "No answer"] };
@@ -21,6 +21,7 @@ const SAMPLES = [["known@fixture.example.org", "Valid"], ["nobody@fixture.exampl
 function checkName(name) {
   if (name.startsWith("dnsbl:")) return `${LISTS[name.slice(6)]?.[0] || name.slice(6)} blocklist`;
   if (name.startsWith("canary:")) return `${providerLabel(name.slice(7))} accuracy`;
+  if (name.startsWith("provider:")) return `${providerLabel(name.slice(9).split("@")[0])} mail servers`;
   if (name.includes(".")) return name; // a mail server host
   return CHECKS[name] || name.replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
 }
@@ -78,10 +79,12 @@ export default function Health({ route }) {
   // Before the first saved run, show the checks that were just made for this page.
   const checks = latest?.checks || health?.checks || [];
   const attention = checks.filter(check => ["warn", "fail"].includes(check.status));
+  const addresses = health?.addresses || [];
+  const resting = addresses.filter(item => item.paused);
   const fine = checks.filter(check => !attention.includes(check));
   const paused = Object.entries(health?.open_circuits || {});
   const scored = (history.data?.runs || []).filter(run => run.score !== null);
-  const state = checks.some(check => check.status === "fail") ? ["Failing", "red"] : attention.length ? ["Needs attention", "amber"] : ["Working", "green"];
+  const state = resting.length || checks.some(check => check.status === "fail") ? ["Failing", "red"] : attention.length ? ["Needs attention", "amber"] : ["Working", "green"];
   return (
     <>
       <PageHeader title="Mail health" description={health && MODE[health.mode]} actions={<Button variant="primary" icon={RefreshCw} busy={busy} onClick={runNow}>Run checks now</Button>} />
@@ -92,13 +95,14 @@ export default function Health({ route }) {
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
               <Stat label="Status" value={state[0]} tone={state[1]} />
               <Stat label="Health score" value={latest?.score ?? "—"} hint={latest ? "Passed checks out of 100; warnings count half" : undefined} />
-              <Stat label="Need attention" value={attention.length} tone={attention.length ? "amber" : undefined} hint={`of ${number(checks.length)} ${checks.length === 1 ? "check" : "checks"}`} />
+              <Stat label="Need attention" value={attention.length + resting.length} tone={attention.length + resting.length ? "amber" : undefined} hint={`of ${number(checks.length + addresses.length)} ${checks.length + addresses.length === 1 ? "check" : "checks"}`} />
               <Stat label="Last checked" value={latest ? ago(latest.finished_at) : "Just now"} hint={latest ? (latest.trigger === "manual" ? "Started by a person" : "Hourly check") : undefined} />
             </div>
-            {(attention.length > 0 || paused.length > 0) && (
+            {(attention.length > 0 || paused.length > 0 || resting.length > 0) && (
               <Card title="Needs attention" padded={false}>
                 <ul className="divide-y divide-line">
                   {attention.map(check => <Row key={check.name} check={check} />)}
+                  {resting.map(item => <Row key={item.id} check={{ name: item.id, status: "fail", detail: `A mail server said this address is on a blocklist. No checks are made from it until ${date(item.paused_until)}. The reply was: ${item.pause_reason}` }} />)}
                   {paused.map(([host, seconds]) => <Row key={host} check={{ name: host, status: "warn", detail: `This mail server refused several checks. They start again in ${Math.max(1, Math.ceil(seconds / 60))} min.` }} />)}
                 </ul>
               </Card>
@@ -121,6 +125,19 @@ export default function Health({ route }) {
                 )}
               </div>
               <div className="min-w-0 space-y-5 lg:col-span-2">
+                {addresses.length > 0 && (
+                  <Card title="Checks today" padded={false}>
+                    <ul className="divide-y divide-line">
+                      {addresses.map(item => (
+                        <li key={item.id} className="space-y-1.5 px-5 py-3 text-[13px]">
+                          <div className="flex items-baseline justify-between gap-3"><span className="min-w-0 truncate font-medium" title={item.id}>{item.id}</span><span className="shrink-0 tabular-nums text-muted">{number(item.used)} of {number(item.daily_cap)}</span></div>
+                          <Progress value={item.used} max={item.daily_cap} />
+                          {item.refused > 0 && <p className="text-muted">{number(item.refused)} of {number(item.sessions)} mail servers refused</p>}
+                        </li>
+                      ))}
+                    </ul>
+                  </Card>
+                )}
                 <Card title="Changes" padded={false}>
                   {history.data.changes.length ? (
                     <ol className="max-h-96 divide-y divide-line overflow-y-auto">

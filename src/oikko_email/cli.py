@@ -105,6 +105,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     credits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
     credits.add_argument("amount", nargs="?", type=int, help="Negative to take credits back.")
     credits.add_argument("--note", default="", help="Shown to the client in the history.")
+    egress = commands.add_parser("egress", help="Show or change our sending addresses.")
+    egress.add_argument("action", nargs="?", choices=("show", "resume", "cap"), default="show")
+    egress.add_argument("address", nargs="?", help="Host name of the address.")
+    egress.add_argument("cap", nargs="?", type=int, help="New daily cap.")
     commands.add_parser("canaries", help="Check every configured provider canary now.")
     bench = commands.add_parser("benchmark", help="Measure accuracy on a labeled CSV.")
     bench.add_argument(
@@ -189,6 +193,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _suppression(args)
         elif args.command == "credits":
             return _credits(args)
+        elif args.command == "egress":
+            return _egress(args)
         elif args.command == "prove":
             return _prove(args)
         elif args.command == "canaries":
@@ -309,6 +315,20 @@ def _credits(args) -> int:
             raise ValueError("Give the number of credits to add")
         credits.grant(args.amount, args.note)
     print(json.dumps(credits.balance()))
+    return 0
+
+
+def _egress(args) -> int:
+    from oikko_email.saas.pacing_store import EgressStore
+
+    addresses = EgressStore(_job_store())
+    if args.action == "resume":
+        addresses.change(args.address, resume=True)
+    elif args.action == "cap":
+        if not args.cap or args.cap < 1:
+            raise ValueError("Give the new daily cap")
+        addresses.change(args.address, cap=args.cap)
+    print(json.dumps(addresses.all(), indent=1, default=str))
     return 0
 
 

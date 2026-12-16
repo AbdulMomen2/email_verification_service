@@ -27,6 +27,7 @@ from oikko_email.pipeline.store import ListStore
 from oikko_email.saas.audit_store import ACTIONS, AuditStore
 from oikko_email.saas.credit_store import CreditStore, NoCredits
 from oikko_email.saas.health_store import HealthStore
+from oikko_email.saas.pacing_store import EgressStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
 from oikko_email.saas.verification_store import AttemptStore, claim_task
@@ -710,7 +711,10 @@ def create_services_router(
             "ready": report.ready,
             "summary": report.summary,
             "checks": [asdict(check) for check in report.checks],
-            "open_circuits": services.pacer.open_circuits(),
+            "open_circuits": await run_in_threadpool(services.pacer.open_circuits),
+            "addresses": await run_in_threadpool(EgressStore(services.store).all)
+            if services.store is not None and services.mode == "live"
+            else [],
             "canaries": await run_in_threadpool(services.canaries().all)
             if services.store is not None
             else [],

@@ -5,8 +5,8 @@ Modes:
 - fixture: OIKKO_PROBE_FIXTURE=1 → the loopback fixture (demos and tests).
 - offline: neither → every check except the SMTP probe (results end UNKNOWN).
 
-One Pacer is shared by every request and worker thread in the process, so
-per-MX limits and the circuit breaker hold across the whole service.
+Live checks with a database share one pacer state across all processes and machines
+(`saas/pacing_store.py`); otherwise one in-memory Pacer serves the whole process.
 """
 
 import os
@@ -38,15 +38,12 @@ class Services:
         fixture: FixtureServer | None = None,
         web: bool = True,
         web_collector: WebCollector | None = None,
+        pacer=None,
     ) -> None:
         self.store = store
         self.identity = identity
         self.fixture = fixture
-        self.pacer = Pacer(
-            PacingSettings(global_sessions=int(os.getenv("OIKKO_PROBE_CONCURRENCY", "8"))),
-            # The loopback fixture needs no politeness delays.
-            **({"sleeper": lambda _: None} if fixture is not None else {}),
-        )
+        self.pacer = pacer or self._make_pacer()
         self.web = web_collector if web_collector is not None else (WebCollector() if web else None)
         self._memory_caches: dict[str, MemoryCache] = {}
         self._memory_patterns = MemoryPatternStore()
@@ -55,6 +52,16 @@ class Services:
         self._routing = fixture_lookup if fixture else make_lookup()
         self._lookups = None
         self._untrusted: tuple[float, set[str]] | None = None
+
+    def _make_pacer(self):
+        pacing = PacingSettings(global_sessions=int(os.getenv("OIKKO_PROBE_CONCURRENCY", "8")))
+        if self.fixture is not None:  # the loopback fixture needs no politeness delays
+            return Pacer(pacing, sleeper=lambda _: None)
+        if self.store is None or self.identity is None:
+            return Pacer(pacing)
+        from oikko_email.saas.pacing_store import PostgresPacer, addresses_from_settings
+
+        return PostgresPacer(self.store, addresses_from_settings(self.identity), pacing)
 
     @classmethod
     def from_environment(cls, store=None) -> "Services":
@@ -99,9 +106,9 @@ class Services:
     def verifier(self, tenant: str, *, patient: bool = True) -> Verifier:
         """`patient=False` for queued work: a long wait for a mail server is handed back."""
         return Verifier(
-            # The sample server's pacer does not really wait, so there is nothing to hand back.
+            # An unpaced sample server has nothing to wait for.
             max_wait_s=None
-            if patient or self.fixture is not None
+            if patient or (self.fixture is not None and isinstance(self.pacer, Pacer))
             else settings.get("pacing.max_wait_s", 2),
             routing=self._routing,
             prober=self._prober(),

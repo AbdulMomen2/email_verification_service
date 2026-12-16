@@ -283,3 +283,17 @@ interval_min = 60
 # provider = "google"
 # known_valid = ["someone@your-domain.example"]
 # known_invalid = ["no-such-person-7q2@your-domain.example"]
+
+# Our sending addresses. One is taken from OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM; with
+# more, list each as [[egress.address]] with helo, mail_from and source_ip.
+[egress]
+daily_cap = 300  # recipients asked per day, for a new address
+max_daily_cap = 20000
+min_daily_cap = 50
+growth = 1.25  # after a clean day on which at least `grow_above` of the cap was used
+grow_above = 0.5
+clean_refusals = 0.05  # share of sessions refused on a clean day
+refusal_sample = 20
+refusal_share = 0.2  # above this the cap is halved, once a day
+listed_pause_h = 24  # after a reply that names a blocklist
+lookup_share = 0.1  # kept free for single lookups

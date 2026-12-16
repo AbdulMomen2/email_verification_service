@@ -24,7 +24,7 @@ from oikko_email.verification.pacing import CircuitOpen, Deferred, Pacer
 from oikko_email.verification.providers import Kind, Provider, fingerprint, is_free_mail, is_role
 from oikko_email.verification.retry import first_delay_s
 from oikko_email.verification.routing import RoutingEvidence, RoutingLookup, make_lookup
-from oikko_email.verification.smtp_probe import DomainProbe, SmtpProber
+from oikko_email.verification.smtp_probe import DomainProbe, SmtpProber, refusal
 from oikko_email.verification.verdict import (
     VERDICT_VERSION,
     CatchAllEvidence,
@@ -493,8 +493,10 @@ class Verifier:
         known_catch_all: bool | None,
     ) -> DomainProbe | None:
         try:
-            with self.pacer.slot(domain, provider.name, self.max_wait_s):
-                probe = self.prober.probe_domain(
+            checks = len(addresses) + (known_catch_all is None)
+            with self.pacer.slot(domain, provider.name, self.max_wait_s, checks) as address:
+                prober = self.prober.through(address) if address else self.prober
+                probe = prober.probe_domain(
                     domain, routing.routes, addresses, known_catch_all=known_catch_all
                 )
         except CircuitOpen:
@@ -504,11 +506,14 @@ class Verifier:
         rate_limited = any(value == MailboxEvidence.RATE_LIMITED for value in values)
         if probe.control and probe.control.evidence == MailboxEvidence.RATE_LIMITED:
             rate_limited = True
+        blocked, listed = refusal(probe)
         self.pacer.record(
             domain,
             provider.name,
             refused or (probe.error is not None and not probe.replies),
             rate_limited=rate_limited,
+            blocked=blocked,
+            listed=listed,
             timed_out=MailboxEvidence.TIMEOUT in values and not probe.replies,
         )
         facts = dict(self.cache.get_domain(domain) or {})

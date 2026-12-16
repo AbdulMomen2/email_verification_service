@@ -110,11 +110,13 @@ class Pacer:
 
     @contextmanager
     def slot(
-        self, domain: str, provider: str = "other", max_wait: float | None = None
+        self, domain: str, provider: str = "other", max_wait: float | None = None, checks: int = 1
     ) -> Iterator[None]:
         """Hold a session slot for `domain`, honoring the bucket, caps and breakers.
 
-        With `max_wait`, a longer wait raises `Deferred` instead of blocking the caller."""
+        With `max_wait`, a longer wait raises `Deferred` instead of blocking the caller.
+        `checks` (recipients to ask) matters only to pacers with a daily cap. A pacer that
+        manages several sending addresses yields the one to use; this one yields None."""
         provider_key = f"provider:{provider}"
         if self.is_open(domain) or self.is_open(provider_key):
             raise CircuitOpen(domain)
@@ -155,8 +157,11 @@ class Pacer:
         *,
         rate_limited: bool = False,
         timed_out: bool = False,
+        blocked: bool = False,
+        listed: str | None = None,
     ) -> None:
-        """Count consecutive refusals and trip the domain or provider breaker."""
+        """Count consecutive refusals and trip the domain or provider breaker. `blocked` and
+        `listed` are about our address; see `saas.pacing_store`."""
         provider_key = f"provider:{provider}"
         with self._lock:
             if rate_limited:

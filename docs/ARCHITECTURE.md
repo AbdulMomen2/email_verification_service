@@ -78,3 +78,18 @@ whether that result cost a credit.
 The normal list job is `find_missing`: verify the emails that are there, find the missing
 ones, and replace the invalid ones (`replaces` keeps the original). `verify` and `find`
 remain for API users.
+
+## Limits and sending addresses
+
+`saas/pacing_store.py` grants every live mail session in one short locked transaction, so
+the limits per company, per provider and per sending address hold across all workers and
+machines. `verification/pacing.Pacer` is the in-memory version for the command line, the
+proof runs and the sample server.
+
+- Each address has a daily cap on recipients asked: 300 at first, +25% after a clean and
+  busy day, halved when over 20% of sessions are refused (`[egress]` in `defaults.toml`).
+- A company stays with the address that first contacted it. A refusal is never retried from
+  another address.
+- A reply naming a blocklist pauses that address for 24 hours and shows on the Health page.
+- Queued work leaves one session and 10% of the cap free for single lookups.
+- `oikko-email egress [show | resume <host> | cap <host> <n>]` is for the operator.

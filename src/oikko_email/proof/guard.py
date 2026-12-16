@@ -5,26 +5,13 @@ contacted, how many recipients per company and in total, and when a run must sto
 """
 
 import json
-import re
 import threading
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
-from oikko_email.verification.mailbox import MailboxEvidence
 from oikko_email.verification.routing import RoutingEvidence, RoutingStatus
-
-REFUSED = frozenset(
-    {
-        MailboxEvidence.POLICY_BLOCKED,
-        MailboxEvidence.INFRA_ERROR,
-        MailboxEvidence.RATE_LIMITED,
-    }
-)
-
-
-# A server naming the blocklist that has our address.
-LISTED = re.compile(r"spamhaus|barracuda|spamcop|sorbs|\brbl\b|dnsbl|block ?list|blacklist", re.I)
+from oikko_email.verification.smtp_probe import refusal
 
 
 class LimitReached(Exception):
@@ -73,6 +60,9 @@ class Guard:
     def __getattr__(self, name: str):
         return getattr(self.prober, name)
 
+    def through(self, address) -> "Guard":
+        return self  # never hand out the prober without its limits
+
     def stop(self, reason: str) -> None:
         self.stopped = self.stopped or reason
 
@@ -96,16 +86,8 @@ class Guard:
         return result
 
     def _write(self, domain: str, asked: int, result) -> None:
-        facts = set(result.evidence.values())
-        if result.control:
-            facts.add(result.control.evidence)
-        # Turned away before any recipient: at the greeting or at MAIL FROM.
-        early = (result.error or "").startswith(("banner", "MAIL FROM"))
-        refused = early or bool(facts & REFUSED)
-        texts = [result.banner if early else "", result.error or ""]
-        texts += [reply.reply for reply in result.replies.values()]
-        texts += [result.control.reply] if result.control else []
-        listed = refused and any(LISTED.search(text) for text in texts)
+        refused, naming = refusal(result)
+        listed = naming is not None
         entry = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "domain": domain,

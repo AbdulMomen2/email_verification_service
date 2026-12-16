@@ -10,13 +10,16 @@ Connections go only to the public MX addresses already validated by
 `routing.lookup_routing`, so the probe never resolves names on its own.
 """
 
+import re
 import secrets
 import smtplib
 import socket
 import ssl
 import string
 from collections.abc import Callable, Sequence
+from copy import copy
 from dataclasses import dataclass, field
+from functools import partial
 from time import monotonic
 
 from oikko_email import settings
@@ -32,6 +35,17 @@ TRANSIENT = frozenset(
         MailboxEvidence.TIMEOUT,
     }
 )
+
+
+REFUSED = frozenset(
+    {
+        MailboxEvidence.POLICY_BLOCKED,
+        MailboxEvidence.INFRA_ERROR,
+        MailboxEvidence.RATE_LIMITED,
+    }
+)
+# A server naming the blocklist that has our address.
+LISTED = re.compile(r"spamhaus|barracuda|spamcop|sorbs|\brbl\b|dnsbl|block ?list|blacklist", re.I)
 
 
 class SessionDeadline(Exception):
@@ -73,6 +87,21 @@ class DomainProbe:
     probe_ip: str | None = None  # our source address, for the attempt history (SMTP-6)
     slowest_ms: int = 0
     tarpit: bool = False  # some reply took longer than the tarpit threshold
+
+
+def refusal(probe: DomainProbe) -> tuple[bool, str | None]:
+    """Did this server refuse *us*, and the reply in which it names a blocklist, if any."""
+    facts = set(probe.evidence.values())
+    if probe.control:
+        facts.add(probe.control.evidence)
+    # Turned away before any recipient: at the greeting or at MAIL FROM.
+    early = (probe.error or "").startswith(("banner", "MAIL FROM"))
+    if not early and not facts & REFUSED:
+        return False, None
+    texts = [probe.banner if early else "", probe.error or ""]
+    texts += [reply.reply for reply in probe.replies.values()]
+    texts += [probe.control.reply] if probe.control else []
+    return True, next((text for text in texts if LISTED.search(text)), None)
 
 
 def _has_ipv6() -> bool:
@@ -148,6 +177,14 @@ class SmtpProber:
         self.starttls = starttls
         self.allow_private = allow_private
         self.smtp_factory = smtp_factory
+
+    def through(self, address) -> "SmtpProber":
+        """The same prober, connecting from one of our other addresses."""
+        prober = copy(self)
+        prober.identity = address.identity
+        if address.source_ip:
+            prober.smtp_factory = partial(self.smtp_factory, source_address=(address.source_ip, 0))
+        return prober
 
     def probe_domain(
         self,

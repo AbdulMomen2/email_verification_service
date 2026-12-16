@@ -155,7 +155,7 @@ def test_not_our_turn_goes_back_without_counting(store, services, monkeypatch): 
     _prepare_next(queue, services)
 
     class Busy:
-        def slot(self, *args):
+        def slot(self, *args, **kwargs):
             raise Deferred(40)
 
         def open_circuits(self):
