@@ -1,192 +1,189 @@
-import { useEffect, useMemo, useState } from "react";
+import { Ban, Copy, Download, Pencil, RotateCw, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { api, download } from "../lib/api.js";
-import { number, percent } from "../lib/format.js";
-import { go } from "../lib/router.js";
-import { MODES, stagesFor, statusMeta, subStatus } from "../lib/verdict.js";
-import { Badge, Button, Card, Confirm, Dialog, Empty, ErrorNote, Input, KeyValue, Loading, PageHeader, Pagination, Progress, Stat, cx, useLoad, useToast } from "../ui/kit.jsx";
-import { CandidateTable, Confidence, StatusBadge, StepTimeline, VerifyFacts } from "../ui/evidence.jsx";
-import { JobBadge } from "./Jobs.jsx";
+import { date, number } from "../lib/format.js";
+import { go, setQuery } from "../lib/router.js";
+import { jobActive, MODES, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
+import { Confidence, Facts, Section, StatusBadge } from "../ui/evidence.jsx";
+import { Grid, OpenCell, SelectionBar, StatusTabs, Toolbar } from "../ui/grid.jsx";
+import { Button, Confirm, Dialog, Drawer, Empty, ErrorNote, Field, Input, LinkButton, Loading, Menu, Pagination, Progress, SearchBox, Select, Skeleton, useLoad, useToast } from "../ui/kit.jsx";
+import { AddressActions, ResultBody, resultEmail } from "../ui/ResultPanel.jsx";
 
-const PAGE = 50;
-const STAGE_LABEL = { queued: "Queued", processing: "Checking rows", retrying: "Retrying greylisted", completed: "Done" };
+const SIZE = 100;
 
-// Live job state: Server-Sent Events, falling back to polling.
+// Live progress over server-sent events; plain polling when the stream is not available.
 function useJob(id) {
   const loaded = useLoad(() => api(`/svc/list-jobs/${id}`), [id]);
-  const [live, setLive] = useState(null);
+  const { reload, setData } = loaded;
+  const active = jobActive(loaded.data);
+  const [streaming, setStreaming] = useState(false);
   useEffect(() => {
-    if (typeof EventSource === "undefined") return undefined;
-    const source = new EventSource(`/api/app/svc/list-jobs/${id}/events`, { withCredentials: true });
-    source.addEventListener("progress", event => setLive(JSON.parse(event.data)));
+    if (!active || typeof EventSource === "undefined") return undefined;
+    const source = new EventSource(`/api/app/svc/list-jobs/${id}/events`);
+    source.addEventListener("progress", event => { setStreaming(true); setData(JSON.parse(event.data)); });
     source.addEventListener("done", () => source.close());
-    source.onerror = () => source.close();
-    return () => source.close();
-  }, [id]);
-  const job = live || loaded.data;
-  const active = job && ["queued", "running", "retry_wait"].includes(job.status);
+    source.onerror = () => { source.close(); setStreaming(false); };
+    return () => { source.close(); setStreaming(false); };
+    // `active` restarts the stream when a list is resumed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, active]);
   useEffect(() => {
-    if (!active || live) return undefined;
-    const timer = setInterval(loaded.reload, 3000);
+    if (!active || streaming) return undefined;
+    const timer = setInterval(reload, 5000);
     return () => clearInterval(timer);
-  }, [active, live, loaded.reload]);
-  return { job, error: loaded.error, reload: () => { setLive(null); loaded.reload(); } };
+  }, [active, streaming, reload]);
+  return loaded;
 }
 
-export default function Job({ id }) {
+export default function Job({ id, route, onListChange }) {
   const toast = useToast();
-  const { job, error, reload } = useJob(id);
-  const [filter, setFilter] = useState("");
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
-  const [selected, setSelected] = useState(null);
-  const [deleting, setDeleting] = useState(false);
-  const rows = useLoad(
-    () => api(`/svc/list-jobs/${id}/rows`, { query: { status: filter, offset: (page - 1) * PAGE, limit: PAGE } }),
-    [id, filter, page, job?.processed],
-  );
-  const counts = job?.counts || {};
-  const total = Object.values(counts).reduce((sum, value) => sum + value, 0);
-  const shown = useMemo(() => {
-    const items = rows.data?.rows || [];
-    const term = search.trim().toLowerCase();
-    return term ? items.filter(row => JSON.stringify(row.result.input || []).toLowerCase().includes(term) || (row.result.email || "").includes(term)) : items;
-  }, [rows.data, search]);
+  const { data: job, error, reload } = useJob(id);
+  const { status = "", q = "", sort = "row", open = "" } = route.query;
+  const page = Math.max(1, Number(route.query.page) || 1);
+  const [selected, setSelected] = useState(new Set());
+  const [dialog, setDialog] = useState("");
+  const [busy, setBusy] = useState("");
+  const [blockedAt, setBlockedAt] = useState(0);
+  const list = useLoad(() => api(`/svc/list-jobs/${id}/rows`, { query: { status, q, sort, offset: (page - 1) * SIZE, limit: SIZE } }), [id, status, q, sort, page, job?.processed, job?.updated_at, blockedAt]);
+  const rows = list.data?.rows || [];
+  const openRow = useCallback(row => setQuery({ open: row.row_no + 1 }), []);
+  useEffect(() => { setSelected(new Set()); }, [status, q, sort, page]);
 
-  if (error && !job) return <ErrorNote error={error} onRetry={reload} />;
-  if (!job) return <Loading />;
-  const stages = stagesFor(job);
-  const columns = job.columns || [];
+  if (error?.status === 404) return <Empty title="This list was deleted" action={<LinkButton size="sm" href="#/jobs">Back to lists</LinkButton>} />;
+  if (!job) return error ? <div className="p-4"><ErrorNote error={error} onRetry={reload} /></div> : <Loading />;
+  const counts = job.counts || {};
+  const active = jobActive(job);
+  const unfinished = !active && job.processed < job.total;
+  const unknown = (counts.unknown || 0);
+  const current = open && rows.find(row => String(row.row_no + 1) === open);
 
-  async function cancel() {
-    try { await api(`/svc/list-jobs/${id}/cancel`, { method: "POST" }); toast.info("Job cancelled"); reload(); } catch (failure) { toast.error(failure.message); }
+  async function act(name, action) {
+    setBusy(name);
+    try { await action(); } catch (failure) { toast.error(failure.message); } finally { setBusy(""); }
   }
+  const exportRows = query => act("export", () => download(`/svc/list-jobs/${id}/export`, "oikko.csv", query));
+  const cancel = () => act("cancel", async () => { await api(`/svc/list-jobs/${id}/cancel`, { method: "POST" }); toast.success("List stopped. Finished results are kept."); reload(); onListChange(); });
+  const resume = () => act("resume", async () => { await api(`/svc/list-jobs/${id}/resume`, { method: "POST" }); reload(); onListChange(); });
+  const emails = rows.filter(row => selected.has(row.row_no)).map(row => resultEmail(row.result)).filter(value => value?.includes("@"));
+  const copy = () => act("copy", async () => {
+    await navigator.clipboard.writeText(emails.join("\n")).catch(() => { throw new Error("The browser blocked copying. Use Export instead."); });
+    toast.success(emails.length === 1 ? "Email copied" : `${number(emails.length)} emails copied`);
+  });
+  const block = () => act("block", async () => {
+    const outcomes = await Promise.allSettled(emails.map(value => api("/suppressions", { method: "POST", body: { scope: "EMAIL", value, reason: "" } })));
+    const failed = outcomes.filter(outcome => outcome.status === "rejected");
+    if (failed.length < emails.length) toast.success(`${number(emails.length - failed.length)} blocked`, { label: "View blocked", href: "#/suppression" });
+    if (failed.length) toast.error(`${number(failed.length)} could not be blocked: ${failed[0].reason.message}`);
+    setSelected(new Set());
+    setBlockedAt(value => value + 1);
+  });
   async function remove() {
     await api(`/svc/list-jobs/${id}`, { method: "DELETE" });
-    toast.success("Job deleted");
+    toast.success("List deleted");
+    onListChange();
     go("#/jobs");
   }
-  const exportFile = status => download(`/svc/list-jobs/${id}/export`, "oikko.csv", { status }).catch(failure => toast.error(failure.message));
+
+  // The email column of the file is already shown as the result, except where emails were found.
+  const sourceColumns = (job.columns || []).map((label, index) => ({ label, index })).filter(({ index }) => !(job.job_type === "verify" && index === job.mapping?.email));
+  const columns = [
+    { key: "email", label: "Email", render: row => <OpenCell onOpen={() => openRow(row)}>{resultEmail(row.result) || <span className="font-normal text-muted">{subStatus(row.result.sub_status) || "No email"}</span>}</OpenCell> },
+    { key: "status", label: "Status", render: row => <StatusBadge status={row.status} pending={active && Boolean(row.retry_at)} title={subStatus(row.result.sub_status)} /> },
+    { key: "confidence", label: "Confidence", render: row => <Confidence value={row.result.confidence} /> },
+    { key: "provider", label: "Provider", className: "text-muted", render: row => providerLabel(row.result.provider_class || row.result.verification?.provider_class) },
+    ...sourceColumns.map(({ label, index }) => ({ key: `source-${index}`, label, render: row => <span title={row.result.input?.[index]}>{row.result.input?.[index]}</span> })),
+  ];
+  const exportItems = [
+    { label: "All results", count: job.processed, onSelect: () => exportRows() },
+    ...STATUS_ORDER.filter(key => counts[key]).map(key => ({ label: statusMeta(key).label, count: counts[key], onSelect: () => exportRows({ status: key }) })),
+  ];
 
   return (
     <>
-      <PageHeader back={{ href: "#/jobs", label: "Lists & jobs" }} title={job.name || job.filename}
-        description={`${MODES[job.job_type]?.label} · ${number(job.total)} rows`}
-        actions={<>
-          <JobBadge status={job.status} />
-          {["queued", "running", "retry_wait"].includes(job.status) && <Button onClick={cancel}>Cancel</Button>}
-          <Button onClick={() => exportFile("")} disabled={!total}>Export all</Button>
-          <Button variant="ghost" onClick={() => setDeleting(true)}>Delete</Button>
-        </>} />
-
-      <Card>
-        <ol className="grid grid-cols-4 gap-2">
-          {stages.map(stage => (
-            <li key={stage.key} className="min-w-0">
-              <div className={cx("h-1.5 rounded-full", stage.state === "done" ? "bg-emerald-500" : stage.state === "active" ? "animate-pulse bg-brand-500" : stage.state === "failed" ? "bg-rose-500" : stage.state === "cancelled" ? "bg-slate-400" : "bg-slate-200 dark:bg-slate-700")} />
-              <p className={cx("mt-1.5 truncate text-xs font-medium", stage.state === "todo" ? "text-slate-400" : "text-slate-700 dark:text-slate-200")}>{STAGE_LABEL[stage.key]}</p>
-            </li>
-          ))}
-        </ol>
-        <div className="mt-4 flex flex-wrap items-center gap-4">
-          <div className="min-w-60 flex-1"><Progress value={job.processed} max={job.total} /></div>
-          <span className="text-sm tabular-nums text-slate-600 dark:text-slate-300">{number(job.processed)} / {number(job.total)} rows · {job.percent}%</span>
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 pb-3 pt-4">
+        <div className="min-w-0">
+          <h2 className="truncate text-lg font-semibold">{job.name || job.filename}</h2>
+          <p className="text-[13px] text-muted">{MODES[job.job_type]?.label}, {number(job.total)} {job.total === 1 ? "row" : "rows"}, added {date(job.created_at)}</p>
         </div>
-        {job.status === "retry_wait" && <p className="mt-2 text-xs text-amber-600">Some servers asked us to try later (greylisting). Retry round {job.retry_round} is scheduled for {new Date(job.retry_at).toLocaleTimeString()}.</p>}
-        {job.error && <p className="mt-2 text-xs text-rose-600">Stopped: {job.error}</p>}
-      </Card>
-
-      <div className="mt-4 grid grid-cols-2 gap-3 md:grid-cols-4 xl:grid-cols-6">
-        {Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([status, count]) => (
-          <button key={status} type="button" onClick={() => { setFilter(filter === status ? "" : status); setPage(1); }}
-            className={cx("rounded-2xl text-left ring-2 transition", filter === status ? "ring-brand-400" : "ring-transparent")}>
-            <Stat label={statusMeta(status).label} value={count} hint={percent(count, total)} tone={statusMeta(status).tone === "green" ? "green" : statusMeta(status).tone === "red" ? "red" : statusMeta(status).tone === "amber" ? "amber" : undefined} />
-          </button>
-        ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {active && <Button size="sm" busy={busy === "cancel"} onClick={cancel}>Stop</Button>}
+          {unfinished && <Button size="sm" variant="primary" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Resume</Button>}
+          {!active && !unfinished && unknown > 0 && <Button size="sm" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Recheck {number(unknown)} unknown</Button>}
+          {job.processed > 0 && <Menu label="Export" icon={Download} busy={busy === "export"} items={exportItems} />}
+          <Menu label="More" items={[{ label: "Rename", icon: Pencil, onSelect: () => setDialog("rename") }, { label: "Delete list", icon: Trash2, danger: true, onSelect: () => setDialog("delete") }]} />
+        </div>
       </div>
-      {Object.keys(job.providers || {}).length > 0 && (
-        <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-          Mail providers: {Object.entries(job.providers).sort((a, b) => b[1] - a[1]).map(([name, count]) => <Badge key={name}>{name} {number(count)}</Badge>)}
+      {error && <div className="px-4 pb-3"><ErrorNote error={error} onRetry={reload} /></div>}
+      {["queued", "running"].includes(job.status) && (
+        <div className="px-4 pb-3" role="status">
+          <Progress value={job.processed} max={job.total} />
+          <p className="mt-1.5 text-[13px] tabular-nums text-muted">{job.status === "queued" ? "Waiting to start" : job.retry_round > 0 ? "Rechecking rows that had no answer" : `${number(job.processed)} of ${number(job.total)} rows checked`}</p>
         </div>
       )}
+      {job.status === "retry_wait" && <p role="status" className="px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">{number(job.waiting)} {job.waiting === 1 ? "row is" : "rows are"} waiting on the mail server. The next check is at {date(job.retry_at)}. Everything else is ready to export.</p>}
+      {job.status === "failed" && <p role="alert" className="px-4 pb-3 text-[13px] text-rose-600 dark:text-rose-400">The list stopped because of a server error ({job.error}). {number(job.processed)} of {number(job.total)} rows are done; Resume continues from there.</p>}
+      <div className="border-t border-line" />
+      <Toolbar>
+        <StatusTabs counts={counts} order={[...STATUS_ORDER, ...Object.keys(counts).filter(key => !STATUS_ORDER.includes(key))]} active={status} label={value => statusMeta(value).label} onChange={value => setQuery({ status: value, page: "", open: "" })} />
+        <div className="ml-auto flex items-center gap-2">
+          <Select aria-label="Sort rows" value={sort} onChange={event => setQuery({ sort: event.target.value === "row" ? "" : event.target.value, page: "", open: "" })} className="h-8 w-48 text-[13px]">
+            <option value="row">File order</option><option value="confidence">Highest confidence</option><option value="status">Status</option>
+          </Select>
+          <SearchBox label="Search rows" value={q} onChange={value => setQuery({ q: value, page: "", open: "" })} className="w-44" />
+        </div>
+      </Toolbar>
+      <SelectionBar count={selected.size} onClear={() => setSelected(new Set())}>
+        <Button size="sm" icon={Copy} busy={busy === "copy"} disabled={!emails.length} onClick={copy}>Copy emails</Button>
+        <Button size="sm" icon={Download} busy={busy === "export"} onClick={() => exportRows({ rows: [...selected].join() })}>Export</Button>
+        <Button size="sm" icon={Ban} busy={busy === "block"} disabled={!emails.length} onClick={block}>Block</Button>
+      </SelectionBar>
+      {list.error && <div className="p-3"><ErrorNote error={list.error} onRetry={list.reload} /></div>}
+      {!list.data ? !list.error && <Skeleton /> : rows.length ? (
+        <Grid label={job.name || job.filename} columns={columns} rows={rows} rowKey={row => row.row_no} selected={selected} onSelect={setSelected} onOpen={openRow} openKey={current ? current.row_no : undefined} />
+      ) : (
+        <div className="flex-1">{status || q
+          ? <Empty title="No rows match" action={<Button size="sm" onClick={() => setQuery({ status: "", q: "", page: "" })}>Clear filters</Button>} />
+          : <Empty title={active ? "Results appear here as rows are checked" : "No rows were checked"} />}</div>
+      )}
+      <Pagination page={page} size={SIZE} total={list.data?.total || 0} onPage={value => setQuery({ page: value === 1 ? "" : value, open: "" })} />
 
-      <Card className="mt-4" padded={false} title={filter ? `${statusMeta(filter).label} rows` : "All rows"}
-        subtitle="Your original columns, then Oikko's result. Select a row to see every check."
-        actions={<>
-          <Input className="w-48" placeholder="Search this page" value={search} onChange={event => setSearch(event.target.value)} />
-          {filter && <Button size="sm" onClick={() => exportFile(filter)}>Export {statusMeta(filter).label}</Button>}
-          {filter && <Button size="sm" variant="ghost" onClick={() => setFilter("")}>Clear filter</Button>}
-        </>}>
-        <ErrorNote error={rows.error} />
-        {!rows.data ? <Loading /> : shown.length === 0 ? <Empty title={job.processed ? "No rows match" : "Rows appear here as they are checked"} /> : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
-              <thead className="bg-slate-50 dark:bg-slate-950/40">
-                <tr>
-                  <th className="px-3 py-2 text-left text-xs font-semibold text-slate-500">Row</th>
-                  {columns.map(column => <th key={column} className="whitespace-nowrap px-3 py-2 text-left text-xs font-semibold text-slate-500">{column}</th>)}
-                  <th className="px-3 py-2 text-left text-xs font-semibold text-brand-700 dark:text-brand-300">{job.job_type === "verify" ? "Status" : "Found email"}</th>
-                  <th className="px-3 py-2 text-left text-xs font-semibold text-brand-700 dark:text-brand-300">Result</th>
-                  <th className="px-3 py-2 text-left text-xs font-semibold text-brand-700 dark:text-brand-300">Confidence</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 bg-white dark:divide-slate-800 dark:bg-slate-900">
-                {shown.map(row => {
-                  const result = row.result;
-                  const found = result.mode === "find" ? result.email : result.normalized;
-                  return (
-                    <tr key={row.row_no} onClick={() => setSelected(row)} className="cursor-pointer hover:bg-brand-50/40 dark:hover:bg-slate-800/60">
-                      <td className="px-3 py-2 text-xs tabular-nums text-slate-400">{row.source_row}</td>
-                      {columns.map((column, index) => <td key={column} className="max-w-48 truncate px-3 py-2">{result.input?.[index]}</td>)}
-                      <td className="px-3 py-2 font-mono text-xs">{job.job_type === "verify" ? subStatus(result.sub_status) : found || subStatus(result.sub_status) || "—"}</td>
-                      <td className="px-3 py-2"><StatusBadge status={row.status} /></td>
-                      <td className="px-3 py-2"><Confidence value={result.confidence} /></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        <Pagination page={page} size={PAGE} total={filter ? counts[filter] || 0 : total} onPage={setPage} />
-      </Card>
-
-      <RowDrawer row={selected} columns={columns} onClose={() => setSelected(null)} />
-      <Confirm open={deleting} title="Delete this job?" onConfirm={remove} onClose={() => setDeleting(false)}>
-        The results are removed. The uploaded list stays until it expires.
+      {current && (
+        <Drawer key={current.row_no} label={`Row ${number(current.source_row)}`} onClose={() => setQuery({ open: "" })}
+          footer={<>
+            {resultEmail(current.result) && <AddressActions email={resultEmail(current.result)} onDone={() => setBlockedAt(value => value + 1)} />}
+          </>}>
+          <ResultBody result={current.result} pending={active && Boolean(current.retry_at)} nextCheck={current.retry_at} onSuggestion={email => { navigator.clipboard?.writeText(email).then(() => toast.success(`${email} copied`), () => toast.info(email)); }} />
+          <Section title="From your file"><Facts items={(job.columns || []).map((column, index) => [column, current.result.input?.[index]])} /></Section>
+        </Drawer>
+      )}
+      {dialog === "rename" && <Rename job={job} onClose={() => setDialog("")} onSaved={() => { setDialog(""); reload(); onListChange(); }} />}
+      <Confirm open={dialog === "delete"} onClose={() => setDialog("")} onConfirm={remove} confirmLabel="Delete list" title={`Delete “${job.name || job.filename}”?`}>
+        <p>All {number(job.processed)} results are removed and can’t be restored.{active && " Rows still being checked are stopped."}</p>
       </Confirm>
     </>
   );
 }
 
-function RowDrawer({ row, columns, onClose }) {
-  if (!row) return null;
-  const result = row.result;
-  const isFind = result.mode === "find";
-  const verification = isFind ? result.verification : result;
+function Rename({ job, onClose, onSaved }) {
+  const [name, setName] = useState(job.name || job.filename);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  async function save(event) {
+    event.preventDefault();
+    if (!name.trim()) return setError(new Error("Enter a name"));
+    setBusy(true);
+    try {
+      await api(`/svc/list-jobs/${job.id}`, { method: "PATCH", body: { name: name.trim() } });
+      onSaved();
+    } catch (failure) {
+      setError(failure);
+      setBusy(false);
+    }
+    return undefined;
+  }
   return (
-    <Dialog open onClose={onClose} wide title={`Row ${row.source_row}`} description={statusMeta(row.status).help}
-      footer={<Button onClick={onClose}>Close</Button>}>
-      <div className="space-y-5">
-        <KeyValue items={columns.map((column, index) => [column, result.input?.[index] || "—"])} />
-        <div className="flex flex-wrap items-center gap-3">
-          <StatusBadge status={row.status} />
-          <span className="font-mono text-sm">{isFind ? result.email || "no email found" : result.normalized || result.email}</span>
-          <Confidence value={result.confidence} />
-          {isFind && <span className="text-xs text-slate-500">{subStatus(result.sub_status)}</span>}
-        </div>
-        {verification && <VerifyFacts result={verification} />}
-        {isFind && <CandidateTable candidates={result.candidates} />}
-        <div>
-          <h4 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">Evidence trail</h4>
-          <StepTimeline steps={result.steps} />
-          {isFind && verification?.steps?.length > 0 && (
-            <details className="mt-3">
-              <summary className="cursor-pointer text-xs text-brand-600">Verifier checks for {verification.email}</summary>
-              <div className="mt-2"><StepTimeline steps={verification.steps} /></div>
-            </details>
-          )}
-        </div>
-      </div>
+    <Dialog open onClose={onClose} title="Rename list" footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="rename" variant="primary" busy={busy}>Save name</Button></>}>
+      <form id="rename" onSubmit={save}><Field label="List name" error={error?.message}>{id => <Input id={id} autoComplete="off" maxLength={160} value={name} onChange={event => { setName(event.target.value); setError(null); }} />}</Field></form>
     </Dialog>
   );
 }

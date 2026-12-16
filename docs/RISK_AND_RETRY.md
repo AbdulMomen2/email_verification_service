@@ -96,3 +96,68 @@ unscored coverage before any accuracy claim.
 - [SMTP greylisting guidance](https://datatracker.ietf.org/doc/html/rfc6647)
 - [SMTP enhanced status codes](https://datatracker.ietf.org/doc/html/rfc3463)
 - [RDAP response and event format](https://datatracker.ietf.org/doc/html/rfc9083)
+
+## Finder and verifier: retries, lookups, suppression and canaries
+
+This section covers the finder and verifier services. The sections above describe
+the earlier workspace jobs.
+
+### Retry schedule
+
+`verification/retry.py` decides when an unanswered row is checked again. Values are in
+`defaults.toml` under `[retry]`.
+
+| Result | Retries | If it never clears |
+| --- | --- | --- |
+| `greylisted` (also busy and rate-limited) | After about 10 minutes (5 when the domain is known to greylist), then doubling, for at most 24 hours | `unknown` |
+| `mailbox_full` | Once, after 24 hours | `risky` |
+| `timeout` | Twice; after three timeouts in a row the domain is left alone for an hour | `unknown` |
+| `blocked`, `infra_error`, `cannot_verify` | None: the same IP would get the same answer | `unknown` |
+
+A list job stays in `retry_wait` until no row is waiting, which can take a day. Its
+other results can be read and exported meanwhile, and cancelling keeps them.
+
+### Single lookups
+
+`POST /verify` with `email` and `POST /find` with `person` answer within
+`realtime.time_budget_s` (8 seconds). Without a final answer they return
+`status: unknown`, `final: false` and a `request_id`; the check continues in the
+background. Every single lookup, finished or not, is kept for `retention.lookup_days`
+(30 days): `GET /lookups/{request_id}` returns one, `GET /lookups?kind=verify|find` lists
+and searches them, and `POST /lookups/delete` removes them.
+Requests for several addresses or people wait up to 90 seconds instead.
+
+`pre_send: true` re-checks verdicts older than 7 days; `max_age_days` sets another
+limit. A re-check inside the normal cache lifetime is not billed.
+
+### Attempt history
+
+Every mailbox probe is a row in `verification_attempts` (partitioned by month, kept
+for `retention.history_months`). `POST /verify/history` returns the probes of one
+address for the calling workspace.
+
+### Suppression
+
+`POST /suppressions` and `oikko-email suppression add` take opt-outs, complaints, spam
+traps and data requests. They apply to every workspace: the address is not verified,
+found, shown in job results or exported, and campaign releases skip it. Unsubscribes and
+complaints from imported campaign events are added automatically. Only a salted SHA-256
+is stored. Any API user can add entries; only an operator can remove one
+(`oikko-email suppression remove`). Hard bounces stay per workspace and give `invalid`.
+
+### Provider canaries (operator input)
+
+A canary set lists addresses whose truth you know. Add sets to the file named by
+`OIKKO_CONFIG` on the server, not to the repository:
+
+```toml
+[[canaries.set]]
+provider = "google"
+known_valid = ["a-mailbox-you-own@your-domain.example"]
+known_invalid = ["no-such-person-7q2@your-domain.example"]
+```
+
+Use a domain you control at that provider, with catch-all routing off. The worker checks
+each set every hour. When a known-invalid address is accepted, accepts from that provider
+become `unknown` until a later run is clean. Probe health shows the state;
+`oikko-email canaries` runs the check immediately.

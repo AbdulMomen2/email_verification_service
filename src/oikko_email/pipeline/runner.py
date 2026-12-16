@@ -2,22 +2,27 @@
 
 Rows are processed in chunks. Each chunk's results and the progress counter are
 committed together, so a worker that stops mid-job resumes at the next chunk.
-Greylisted and temporarily failed rows get up to two delayed retry rounds.
+Each unanswered row then follows the retry schedule of its failure type (spec 5.4);
+the job completes when no row is waiting for another check.
 """
 
 import logging
 import os
 import socket
+import threading
+from contextlib import contextmanager
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from oikko_email.finder.engine import PersonQuery
 from oikko_email.finder.names import parse_name
 from oikko_email.ingest import Mapping, read_table, records
-from oikko_email.pipeline.store import ListStore
+from oikko_email.pipeline.store import LEASE, ListStore
+from oikko_email.verification.retry import next_retry, settled
 
 logger = logging.getLogger(__name__)
-RETRYABLE = ("greylisted", "timeout")
-RETRY_DELAYS = (300, 900)
+# Rows due within this window are checked together, so one session serves a domain.
+RETRY_WINDOW = timedelta(minutes=2)
 CHUNK = int(os.getenv("OIKKO_LIST_CHUNK", "25"))
 
 
@@ -43,7 +48,9 @@ def _query(values: dict[str, str]) -> PersonQuery:
     )
 
 
-def handle_chunk(job_type: str, chunk, verifier, finder, pairs) -> list[tuple[str, dict]]:
+def handle_chunk(
+    job_type: str, chunk, verifier, finder, pairs, max_age_days: float | None = None
+) -> list[tuple[str, dict]]:
     """Return (status, result) per record, in order."""
     out: list[tuple[str, dict] | None] = [None] * len(chunk)
     verify_at = []
@@ -56,7 +63,9 @@ def handle_chunk(job_type: str, chunk, verifier, finder, pairs) -> list[tuple[st
             find_at.append(index)
     if verify_at:
         emails = [chunk[i].values.get("email", "") for i in verify_at]
-        for index, result in zip(verify_at, verifier.verify_many(emails), strict=True):
+        for index, result in zip(
+            verify_at, verifier.verify_many(emails, max_age_days=max_age_days), strict=True
+        ):
             payload = result.to_dict()
             payload["mode"] = "verify"
             out[index] = (result.status.value, payload)
@@ -83,7 +92,33 @@ def _pairs(recs) -> list:
     return pairs
 
 
+@contextmanager
+def _keep_lease(lists: ListStore, job: dict):
+    """Politeness delays can make one chunk outlast the lease; renew it meanwhile."""
+    stopped = threading.Event()
+
+    def beat() -> None:
+        while not stopped.wait(LEASE.total_seconds() / 3):
+            try:
+                lists.heartbeat(job)
+            except Exception:
+                logger.exception("list_job_heartbeat_failed job=%s", job["id"])
+
+    thread = threading.Thread(target=beat, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        stopped.set()
+        thread.join()
+
+
 def process_job(job: dict, lists: ListStore, services) -> str:
+    with _keep_lease(lists, job):
+        return _process(job, lists, services)
+
+
+def _process(job: dict, lists: ListStore, services) -> str:
     tenant = job["tenant"]
     table = read_table(job["content"])
     mapping = mapping_from_job(table.columns, job["mapping"])
@@ -92,10 +127,12 @@ def process_job(job: dict, lists: ListStore, services) -> str:
     finder = services.finder(tenant) if job["job_type"] != "verify" else None
     pairs = _pairs(recs) if finder else []
     meter = services.usage()
+    max_age_days = (job.get("options") or {}).get("max_age_days")
+    earlier: dict[int, tuple[int, datetime]] = {}
 
     if job["retry_round"] > 0:
-        targets = set(lists.retryable_rows(job["id"], RETRYABLE))
-        selected = [(no, rec) for no, rec in enumerate(recs) if no in targets]
+        earlier = lists.due_rows(job["id"], datetime.now(UTC) + RETRY_WINDOW)
+        selected = [(no, rec) for no, rec in enumerate(recs) if no in earlier]
         stage = f"retrying round {job['retry_round']}"
     else:
         selected = list(enumerate(recs))[job["processed"] :]
@@ -103,7 +140,18 @@ def process_job(job: dict, lists: ListStore, services) -> str:
 
     for start in range(0, len(selected), CHUNK):
         part = selected[start : start + CHUNK]
-        results = handle_chunk(job["job_type"], [rec for _, rec in part], verifier, finder, pairs)
+        results = handle_chunk(
+            job["job_type"], [rec for _, rec in part], verifier, finder, pairs, max_age_days
+        )
+        now = datetime.now(UTC)
+        retries: dict[int, datetime] = {}
+        for index, ((no, _), (status, result)) in enumerate(zip(part, results, strict=True)):
+            checks, first_at = earlier.get(no, (0, now))
+            due = next_retry(result, checks + 1, first_at, now)
+            if due is not None:
+                retries[no] = due
+            elif not result["final"]:
+                results[index] = (status, settled(result))
         rows = [
             (no, rec.source_row, status, {**result, "input": rec.cells})
             for (no, rec), (status, result) in zip(part, results, strict=True)
@@ -111,7 +159,7 @@ def process_job(job: dict, lists: ListStore, services) -> str:
         processed = (
             job["processed"] + start + len(part) if job["retry_round"] == 0 else job["total"]
         )
-        if not lists.checkpoint(job, stage, rows, processed):
+        if not lists.checkpoint(job, stage, rows, processed, retries):
             logger.info("list_job_stopped job=%s", job["id"])
             return "cancelled"
         if meter:
@@ -122,14 +170,13 @@ def process_job(job: dict, lists: ListStore, services) -> str:
                 if result.get("mode") == "find" and status == "valid"
             )
             billable = sum(1 for _, result in results if result.get("billable"))
-            meter.add(tenant, "verifications", verifications)
-            meter.add(tenant, "finds_attempted", len(results) - verifications)
+            if job["retry_round"] == 0:  # a retry is the same request, not a new one
+                meter.add(tenant, "verifications", verifications)
+                meter.add(tenant, "finds_attempted", len(results) - verifications)
             meter.add(tenant, "finds_valid", finds)
             meter.add(tenant, "billable", billable)
 
-    round_no = job["retry_round"]
-    if round_no < len(RETRY_DELAYS) and lists.retryable_rows(job["id"], RETRYABLE):
-        lists.schedule_retry(job, RETRY_DELAYS[round_no])
+    if lists.schedule_retry(job):
         return "retry_wait"
     lists.finish(job)
     return "completed"

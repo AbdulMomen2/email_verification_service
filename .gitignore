@@ -15,3 +15,6 @@ build/
 /Files/
 
 /frontend/node_modules/
+
+# Reference screenshots show real contacts.
+docsa/*.png

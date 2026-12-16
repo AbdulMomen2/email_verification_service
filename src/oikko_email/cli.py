@@ -89,6 +89,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     mcp_mode = mcp.add_mutually_exclusive_group()
     mcp_mode.add_argument("--live", action="store_true", help="Probe real mail servers.")
     mcp_mode.add_argument("--fixture", action="store_true", help="Use the loopback fixture.")
+    suppress = commands.add_parser(
+        "suppression", help="Manage the hashed list of people who must never be contacted."
+    )
+    suppress.add_argument("action", choices=("add", "remove", "check", "count"))
+    suppress.add_argument("email", nargs="*", help="Addresses, or '-' to read one per line.")
+    suppress.add_argument(
+        "--reason", choices=("opt_out", "complaint", "spam_trap", "data_request"), default="opt_out"
+    )
+    commands.add_parser("canaries", help="Check every configured provider canary now.")
     bench = commands.add_parser("benchmark", help="Measure verifier accuracy on a labeled CSV.")
     bench.add_argument("cases", type=Path, help="CSV with email,truth(good|bad)[,note]")
     mode = bench.add_mutually_exclusive_group()
@@ -146,6 +155,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _benchmark(args)
         elif args.command in {"find-email", "run-list"}:
             return _with_services(args)
+        elif args.command == "suppression":
+            return _suppression(args)
+        elif args.command == "canaries":
+            return _canaries()
         elif args.command == "mcp":
             return _mcp(args)
         elif args.command == "list-worker":
@@ -335,6 +348,52 @@ def _run_list(args, services) -> int:
     }
     print(json.dumps(summary, ensure_ascii=False))
     return 0
+
+
+def _job_store():
+    from oikko_email.jobs.database import DatabaseSettings
+    from oikko_email.jobs.store import JobStore
+
+    database = DatabaseSettings.from_environment()
+    if database is None:
+        raise ValueError("Configure the job database (OIKKO_JOBS_*)")
+    store = JobStore.from_settings(database)
+    store.migrate()
+    return store
+
+
+def _suppression(args) -> int:
+    from oikko_email.saas.suppression_store import SuppressionStore, normalize
+
+    suppression = SuppressionStore(_job_store())
+    emails = [line.strip() for line in sys.stdin if line.strip()] if args.email == ["-"] else (
+        args.email
+    )  # fmt: skip
+    if args.action == "count":
+        result = suppression.counts()
+    elif not emails:
+        raise ValueError("Give at least one address, or '-' to read them from standard input")
+    elif args.action == "add":
+        result = suppression.add(emails, args.reason, "operator")
+    elif args.action == "remove":
+        result = {"removed": sum(suppression.remove(email) for email in emails)}
+    else:
+        found = suppression.match(normalize(email) for email in emails)
+        result = {email: normalize(email) in found for email in emails}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0
+
+
+def _canaries() -> int:
+    from oikko_email.pipeline.maintenance import run_canaries
+    from oikko_email.pipeline.services import Services
+
+    services = Services.from_environment(_job_store())
+    if services.mode == "offline":
+        raise ValueError("Set OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM to run canaries")
+    reports = run_canaries(services)
+    print(json.dumps([asdict(report) for report in reports]))
+    return 0 if all(report.status == "ok" for report in reports) else 1
 
 
 def _mcp(args) -> int:

@@ -13,7 +13,7 @@ from oikko_email.verification.smtp_fixture import running_fixture
 
 TOOLS = {
     "verify_email", "verify_emails", "find_email", "find_emails", "check_domain",
-    "start_list_job", "get_job", "get_job_rows", "probe_health", "get_usage",
+    "start_list_job", "get_job", "get_job_rows", "probe_health", "get_usage", "get_lookup",
 }  # fmt: skip
 
 

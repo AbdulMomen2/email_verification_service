@@ -9,18 +9,22 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, model_validator
 from starlette.concurrency import run_in_threadpool
 
+from oikko_email import settings
 from oikko_email.api.request_body import read_bounded_body
 from oikko_email.finder.engine import PersonQuery
 from oikko_email.ingest import IngestError, Mapping, detect_mapping, read_table
 from oikko_email.pipeline.export import stream_csv
+from oikko_email.pipeline.lookups import new_request_id
 from oikko_email.pipeline.store import ListStore
+from oikko_email.saas.suppression_store import SuppressionStore, normalize
+from oikko_email.saas.verification_store import AttemptStore
 from oikko_email.verification.address import inspect_address
 
 MAX_IMPORT = 64 * 1024 * 1024
@@ -29,11 +33,22 @@ MAX_SYNC_FIND = 25
 SYNC_TIMEOUT_S = 90
 
 
-def _request_id() -> str:
-    return "req_" + uuid4().hex
+class FreshnessIn(BaseModel):
+    """Spec CACHE-2: how old a cached verdict may be before it is checked again."""
+
+    max_age_days: float | None = Field(default=None, ge=0, le=365)
+    pre_send: bool = Field(
+        default=False, description="Re-check verdicts older than the pre-send window (7 days)."
+    )
+
+    def freshness(self) -> float | None:
+        ages = [self.max_age_days] if self.max_age_days is not None else []
+        if self.pre_send:
+            ages.append(settings.get("cache_ttl_days.pre_send_revalidate"))
+        return min(ages) if ages else None
 
 
-class VerifyIn(BaseModel):
+class VerifyIn(FreshnessIn):
     email: str | None = Field(default=None, max_length=320)
     emails: list[str] | None = Field(default=None, max_length=MAX_SYNC_VERIFY)
 
@@ -95,15 +110,35 @@ class FindIn(BaseModel):
         return self
 
 
-class JobIn(BaseModel):
+class JobIn(FreshnessIn):
     import_id: UUID
     job_type: Literal["verify", "find", "find_missing"]
     mapping: dict[str, int | str | None] | None = None
     name: str = Field(default="", max_length=160)
 
 
+class JobPatch(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class LookupIds(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=500)
+
+
 class BouncesIn(BaseModel):
     emails: list[str] = Field(min_length=1, max_length=10_000)
+
+
+class SuppressIn(BaseModel):
+    emails: list[str] = Field(min_length=1, max_length=10_000)
+    reason: Literal["opt_out", "complaint", "spam_trap", "data_request"]
+
+
+class HistoryIn(BaseModel):
+    """The address goes in the body so it never reaches access logs."""
+
+    email: str = Field(max_length=320)
+    limit: int = Field(default=50, ge=1, le=200)
 
 
 def create_services_router(
@@ -123,17 +158,47 @@ def create_services_router(
         except TimeoutError:
             raise HTTPException(504, "Verification took too long; use a list job") from None
 
+    def track(kind: str, tenant: str, payloads: list[dict], results: list[dict]) -> list[dict]:
+        """Every result gets a request_id; unanswered ones are retried in the background."""
+        if services.store is None:
+            return [{**result, "request_id": new_request_id()} for result in results]
+        lookups = services.lookups()
+        return [
+            lookups.track(kind, tenant, payload, result)
+            for payload, result in zip(payloads, results, strict=True)
+        ]
+
+    def database() -> None:
+        if services.store is None:
+            raise HTTPException(503, "This needs the PostgreSQL job database")
+
     # ----- verifier ----------------------------------------------------------
 
     @router.post("/verify", operation_id="verifyEmails")
     async def verify(body: VerifyIn, tenant: Tenant) -> dict:
-        emails = [body.email] if body.email else list(body.emails)
-        results = await threaded(services.verifier(tenant).verify_many, emails)
+        """One address answers within the time budget; `final: false` means the check goes
+        on and `GET /lookups/{request_id}` returns the answer."""
+        max_age = body.freshness()
+        if body.email and services.store is not None:
+            payload = [
+                await run_in_threadpool(services.lookups().verify, tenant, body.email, max_age)
+            ]
+        else:
+            emails = [body.email] if body.email else list(body.emails)
+            results = await threaded(
+                lambda: services.verifier(tenant).verify_many(emails, max_age_days=max_age)
+            )
+            payload = await run_in_threadpool(
+                track,
+                "verify",
+                tenant,
+                [{"email": email, "max_age_days": max_age} for email in emails],
+                [result.to_dict() for result in results],
+            )
         if meter := services.usage():
-            await run_in_threadpool(meter.add, tenant, "verifications", len(results))
-            billable = sum(1 for result in results if result.billable)
+            await run_in_threadpool(meter.add, tenant, "verifications", len(payload))
+            billable = sum(1 for result in payload if result["billable"])
             await run_in_threadpool(meter.add, tenant, "billable", billable)
-        payload = [{**result.to_dict(), "request_id": _request_id()} for result in results]
         return (
             {"mode": services.mode, "result": payload[0]}
             if body.email
@@ -169,21 +234,120 @@ def create_services_router(
         )
         return {"recorded": added, "ignored": len(body.emails) - len(normalized)}
 
+    @router.get("/lookups", operation_id="listLookups")
+    async def list_lookups(
+        tenant: Tenant,
+        kind: Literal["verify", "find"],
+        status: Annotated[str | None, Query(max_length=200)] = None,
+        q: Annotated[str, Query(max_length=200)] = "",
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict:
+        """The workspace's single lookups, newest first, with totals per status."""
+        database()
+        return await run_in_threadpool(
+            lambda: services.lookups().search(
+                tenant, kind, status=status, text=q, offset=offset, limit=limit
+            )
+        )
+
+    @router.get("/lookups/export", operation_id="exportLookups")
+    async def export_lookups(
+        tenant: Tenant,
+        kind: Literal["verify", "find"],
+        status: Annotated[str | None, Query(max_length=200)] = None,
+        q: Annotated[str, Query(max_length=200)] = "",
+        ids: Annotated[str | None, Query(max_length=20_000)] = None,
+    ) -> StreamingResponse:
+        database()
+        columns = (
+            ["email"]
+            if kind == "verify"
+            else ["full_name", "first_name", "last_name", "domain", "website", "company"]
+        )
+        chosen = ids.split(",") if ids else None
+
+        def lookups():
+            offset = 0
+            while True:
+                batch = services.lookups().search(
+                    tenant, kind, status=status, text=q, ids=chosen, offset=offset, limit=500
+                )["lookups"]
+                if not batch:
+                    return
+                for item in batch:
+                    if not status or item["result"]["status"] in status.split(","):
+                        yield item
+                offset += len(batch)
+
+        found = await run_in_threadpool(lambda: list(lookups()))
+        table = [[item["query"].get(column, "") for column in columns] for item in found]
+        return StreamingResponse(
+            stream_csv(columns, table, ((i, item["result"]) for i, item in enumerate(found)), kind),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="oikko-{kind}.csv"'},
+        )
+
+    @router.post("/lookups/delete", operation_id="deleteLookups")
+    async def delete_lookups(body: LookupIds, tenant: Tenant) -> dict:
+        database()
+        return {
+            "deleted": await run_in_threadpool(services.lookups().store.delete, tenant, body.ids)
+        }
+
+    @router.get("/lookups/{request_id}", operation_id="getLookup")
+    async def lookup(request_id: str, tenant: Tenant) -> dict:
+        """The latest answer of a lookup: pending, done or failed."""
+        database()
+        found = await run_in_threadpool(services.lookups().get, tenant, request_id)
+        if found is None:
+            raise HTTPException(404, "Lookup not found; it was deleted or has expired")
+        return found
+
+    @router.post("/verify/history", operation_id="getVerificationHistory")
+    async def history(body: HistoryIn, tenant: Tenant) -> dict:
+        """Every mailbox probe made for this address, newest first."""
+        database()
+        address = normalize(body.email)
+        if address is None:
+            raise HTTPException(422, "Invalid email address")
+        attempts = await run_in_threadpool(
+            AttemptStore(services.store, tenant).for_email, address, body.limit
+        )
+        return {"email": address, "attempts": attempts}
+
+    @router.post("/suppressions", operation_id="suppressEmails")
+    async def suppress(body: SuppressIn, tenant: Tenant) -> dict:
+        """Opt-outs, complaints and spam traps: never verified, found or exported again,
+        in any workspace. Only a salted hash is stored."""
+        database()
+        return await run_in_threadpool(
+            SuppressionStore(services.store).add, body.emails, body.reason, f"api:{tenant}"
+        )
+
     # ----- finder ------------------------------------------------------------
 
     @router.post("/find", operation_id="findEmails")
     async def find(body: FindIn, tenant: Tenant) -> dict:
         people = [body.person] if body.person else list(body.people)
         queries = [person.query() for person in people]
-        finder = services.finder(tenant)
-        results = await threaded(finder.find_many, queries)
+        if body.person and services.store is not None:
+            payload = [await run_in_threadpool(services.lookups().find, tenant, queries[0])]
+        else:
+            results = await threaded(services.finder(tenant).find_many, queries)
+            payload = await run_in_threadpool(
+                track,
+                "find",
+                tenant,
+                [asdict(query) for query in queries],
+                [result.to_dict() for result in results],
+            )
         if meter := services.usage():
-            await run_in_threadpool(meter.add, tenant, "finds_attempted", len(results))
-            found = sum(1 for result in results if result.status == "valid")
+            await run_in_threadpool(meter.add, tenant, "finds_attempted", len(payload))
+            found = sum(1 for result in payload if result["status"] == "valid")
             await run_in_threadpool(meter.add, tenant, "finds_valid", found)
-            billable = sum(1 for result in results if result.billable)
+            billable = sum(1 for result in payload if result["billable"])
             await run_in_threadpool(meter.add, tenant, "billable", billable)
-        payload = [{**result.to_dict(), "request_id": _request_id()} for result in results]
         return (
             {"mode": services.mode, "result": payload[0]}
             if body.person
@@ -257,6 +421,7 @@ def create_services_router(
             mapping.fields,
             imported["row_count"],
             name,
+            {"max_age_days": max_age} if (max_age := body.freshness()) is not None else {},
         )
 
     @router.get("/list-jobs", operation_id="listListJobs")
@@ -271,6 +436,22 @@ def create_services_router(
 
     @router.get("/list-jobs/{job_id}", operation_id="getListJob")
     async def get_job(job_id: UUID, tenant: Tenant) -> dict:
+        return await owned(tenant, job_id)
+
+    @router.patch("/list-jobs/{job_id}", operation_id="renameListJob")
+    async def rename_job(job_id: UUID, body: JobPatch, tenant: Tenant) -> dict:
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(422, "Enter a name")
+        await run_in_threadpool(lists().rename, tenant, job_id, name)
+        return await owned(tenant, job_id)
+
+    @router.post("/list-jobs/{job_id}/resume", operation_id="resumeListJob")
+    async def resume_job(job_id: UUID, tenant: Tenant) -> dict:
+        """Continue a stopped or failed list, or check its unknown rows again."""
+        await owned(tenant, job_id)
+        if await run_in_threadpool(lists().resume, tenant, job_id) is None:
+            raise HTTPException(409, "Every row in this list already has a final result")
         return await owned(tenant, job_id)
 
     @router.get("/list-jobs/{job_id}/events", operation_id="streamListJob")
@@ -305,22 +486,40 @@ def create_services_router(
         job_id: UUID,
         tenant: Tenant,
         status: Annotated[str | None, Query(max_length=200)] = None,
+        q: Annotated[str, Query(max_length=200)] = "",
+        sort: Literal["row", "status", "confidence"] = "row",
         offset: Annotated[int, Query(ge=0)] = 0,
         limit: Annotated[int, Query(ge=1, le=500)] = 100,
     ) -> dict:
         job = await owned(tenant, job_id)
         items = await run_in_threadpool(
-            lambda: lists().rows(tenant, job_id, status=status, offset=offset, limit=limit)
+            lambda: lists().rows(
+                tenant, job_id, status=status, text=q, sort=sort, offset=offset, limit=limit
+            )
         )
-        return {"job_id": job["id"], "offset": offset, "limit": limit, "rows": items}
+        total = await run_in_threadpool(
+            lambda: lists().count_rows(tenant, job_id, status=status, text=q)
+        )
+        return {
+            "job_id": job["id"],
+            "offset": offset,
+            "limit": limit,
+            "total": total,
+            "rows": items,
+        }
 
     @router.get("/list-jobs/{job_id}/export", operation_id="exportListJob")
     async def export(
         job_id: UUID,
         tenant: Tenant,
         status: Annotated[str | None, Query(max_length=200)] = None,
+        q: Annotated[str, Query(max_length=200)] = "",
+        rows: Annotated[
+            str | None, Query(max_length=20_000, pattern=r"^\d{1,9}(,\d{1,9})*$")
+        ] = None,
     ) -> StreamingResponse:
         job = await owned(tenant, job_id)
+        chosen = [int(number) for number in rows.split(",")] if rows else None
         store = lists()
         imported = await run_in_threadpool(
             store.get_import, tenant, UUID(job["import_id"]), content=True
@@ -330,11 +529,21 @@ def create_services_router(
         def results():
             offset = 0
             while True:
-                batch = store.rows(tenant, job_id, status=status, offset=offset, limit=500)
+                batch = store.rows(
+                    tenant,
+                    job_id,
+                    status=status,
+                    text=q,
+                    row_numbers=chosen,
+                    offset=offset,
+                    limit=500,
+                )
                 if not batch:
                     return
                 for row in batch:
-                    yield row["row_no"], row["result"]
+                    # A row suppressed since the check no longer has the status asked for.
+                    if not status or row["status"] in status.split(","):
+                        yield row["row_no"], row["result"]
                 offset += len(batch)
 
         suffix = f"-{status.replace(',', '-')}" if status else ""
@@ -367,6 +576,9 @@ def create_services_router(
             "summary": report.summary,
             "checks": [asdict(check) for check in report.checks],
             "open_circuits": services.pacer.open_circuits(),
+            "canaries": await run_in_threadpool(services.canaries().all)
+            if services.store is not None
+            else [],
         }
 
     @router.get("/usage", operation_id="getUsage")

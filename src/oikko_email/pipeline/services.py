@@ -52,6 +52,8 @@ class Services:
         self._lock = threading.Lock()
         self._health: tuple[float, HealthReport] | None = None
         self._routing = fixture_lookup if fixture else make_lookup()
+        self._lookups = None
+        self._untrusted: tuple[float, set[str]] | None = None
 
     @classmethod
     def from_environment(cls, store=None) -> "Services":
@@ -99,7 +101,57 @@ class Services:
             prober=self._prober(),
             pacer=self.pacer,
             cache=self._cache(tenant),
+            **self._hooks(tenant),
         )
+
+    def _hooks(self, tenant: str) -> dict:
+        """Suppression, attempt history and canary trust, when there is a database."""
+        if self.store is None:
+            return {}
+        from oikko_email.saas.suppression_store import SuppressionStore
+        from oikko_email.saas.verification_store import AttemptStore
+
+        return {
+            "suppressed": SuppressionStore(self.store, tenant).suppressed,
+            "history": AttemptStore(self.store, tenant).record,
+            "untrusted_providers": self.untrusted_providers,
+        }
+
+    def canaries(self):
+        """Canary state for this probe identity, or None without a database."""
+        if self.store is None:
+            return None
+        from oikko_email.saas.verification_store import CanaryStore
+
+        return CanaryStore(self.store, self.identity.helo if self.identity else self.mode)
+
+    def canary_verifier(self) -> Verifier:
+        """Fresh cache and no hooks: every canary run really asks the server."""
+        return Verifier(
+            routing=self._routing, prober=self._prober(), pacer=self.pacer, cache=MemoryCache()
+        )
+
+    def untrusted_providers(self, max_age_s: float = 60) -> set[str]:
+        with self._lock:
+            if self._untrusted and monotonic() - self._untrusted[0] < max_age_s:
+                return self._untrusted[1]
+        names = {row["provider"] for row in self.canaries().all() if not row["trusted"]}
+        with self._lock:
+            self._untrusted = (monotonic(), names)
+        return names
+
+    def refresh_trust(self) -> None:
+        with self._lock:
+            self._untrusted = None
+
+    def lookups(self):
+        """Single lookups with a time budget; needs the database."""
+        from oikko_email.pipeline.lookups import Lookups
+
+        with self._lock:
+            if self._lookups is None:
+                self._lookups = Lookups(self)
+            return self._lookups
 
     def finder(self, tenant: str) -> Finder:
         if self.store is not None:
@@ -117,7 +169,8 @@ class Services:
             return HealthReport(
                 True,
                 None,
-                (Check("mode", "pass", "Fixture mode: probes go to the built-in test server"),),
+                (Check("mode", "pass", "Checks go to the built-in sample mail server"),),
+                "Demo mode is ready; no real mail server is contacted",
             )
         with self._lock:
             if self._health and monotonic() - self._health[0] < max_age_s:

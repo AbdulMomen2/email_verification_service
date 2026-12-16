@@ -13,9 +13,9 @@ function Form({ title, subtitle, children, onSubmit, busy, label = "Save" }) {
   );
 }
 
-export default function Settings({ user, onUser }) {
+export default function Settings({ user, onUser, features }) {
   const toast = useToast();
-  const profiles = useLoad(() => api("/profiles"), []);
+  const profiles = useLoad(() => (features.campaigns ? api("/profiles") : Promise.resolve([])), [features.campaigns]);
   const [name, setName] = useState(user.name);
   const [workspace, setWorkspace] = useState({ name: user.workspace_name, sending_domain: user.sending_domain || "" });
   const [password, setPassword] = useState({ current: "", new: "" });
@@ -36,23 +36,23 @@ export default function Settings({ user, onUser }) {
   };
   return (
     <>
-      <PageHeader title="Settings" description="Your account, the workspace, and the campaign profiles Oikko applies." />
+      <PageHeader title="Settings" />
       <div className="grid gap-6 lg:grid-cols-2">
-        <Form title="Your profile" subtitle={user.email} busy={busy === "me"}
-          onSubmit={run("me", () => api("/me", { method: "PATCH", body: { name } }), "Profile saved.")}>
+        <Form title="Your profile" label="Save profile" subtitle={user.email} busy={busy === "me"}
+          onSubmit={run("me", () => api("/me", { method: "PATCH", body: { name } }), "Profile saved")}>
           <Field label="Name">{id => <Input id={id} required value={name} onChange={event => setName(event.target.value)} />}</Field>
         </Form>
-        <Form title="Workspace" subtitle="Shared by everyone in this workspace." busy={busy === "ws"}
-          onSubmit={run("ws", () => api("/workspace", { method: "PATCH", body: workspace }), "Workspace saved.")}>
+        <Form title="Workspace" label="Save workspace" busy={busy === "ws"}
+          onSubmit={run("ws", () => api("/workspace", { method: "PATCH", body: workspace }), "Workspace saved")}>
           <Field label="Workspace name">{id => <Input id={id} required value={workspace.name} onChange={event => setWorkspace({ ...workspace, name: event.target.value })} />}</Field>
-          <Field label="Default sending domain" hint="Use a separate domain with SPF, DKIM and DMARC configured.">{id => <Input id={id} value={workspace.sending_domain} placeholder="mail.yourcompany.com" onChange={event => setWorkspace({ ...workspace, sending_domain: event.target.value })} />}</Field>
+          {features.campaigns && <Field label="Default sending domain" hint="Use a separate domain with SPF, DKIM and DMARC configured.">{id => <Input id={id} value={workspace.sending_domain} placeholder="mail.yourcompany.com" onChange={event => setWorkspace({ ...workspace, sending_domain: event.target.value })} />}</Field>}
         </Form>
-        <Form title="Change password" subtitle="You will be signed out everywhere." label="Change password" busy={busy === "pw"}
-          onSubmit={run("pw", () => api("/me/password", { method: "POST", body: password }), "Password changed. Sign in again.")}>
+        <Form title="Change password" subtitle="You’ll be signed out on every device." label="Change password" busy={busy === "pw"}
+          onSubmit={run("pw", () => api("/me/password", { method: "POST", body: password }), "Password changed. Sign in with the new one.")}>
           <Field label="Current password">{id => <Input id={id} type="password" autoComplete="current-password" required value={password.current} onChange={event => setPassword({ ...password, current: event.target.value })} />}</Field>
           <Field label="New password" hint="At least 10 characters.">{id => <Input id={id} type="password" autoComplete="new-password" minLength={10} required value={password.new} onChange={event => setPassword({ ...password, new: event.target.value })} />}</Field>
         </Form>
-        <Card title="Campaign profiles" subtitle="Versioned rules. Changing a rule creates a new version; old runs keep theirs.">
+        {features.campaigns && <Card title="Campaign profiles" subtitle="Versioned rules. Changing a rule creates a new version; old runs keep theirs.">
           <ul className="space-y-4">
             {(profiles.data || []).map(profile => (
               <li key={profile.name}>
@@ -66,7 +66,7 @@ export default function Settings({ user, onUser }) {
               </li>
             ))}
           </ul>
-        </Card>
+        </Card>}
       </div>
     </>
   );

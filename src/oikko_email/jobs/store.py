@@ -147,6 +147,9 @@ class JobStore:
         from oikko_email.jobs.bulk import MIGRATION as BULK_MIGRATION
         from oikko_email.jobs.workspace_access import MIGRATION as ACCESS_MIGRATION
         from oikko_email.saas.schema import MIGRATION as APP_MIGRATION
+        from oikko_email.saas.suppression_store import MIGRATION as SUPPRESSION_MIGRATION
+        from oikko_email.saas.verification_store import MIGRATION as VERIFICATION_MIGRATION
+        from oikko_email.saas.verification_store import ensure_partitions
         from oikko_email.saas.verifier_store import LIST_MIGRATION
         from oikko_email.saas.verifier_store import MIGRATION as VERIFIER_MIGRATION
 
@@ -167,6 +170,9 @@ class JobStore:
             connection.execute(APP_MIGRATION)
             connection.execute(VERIFIER_MIGRATION)
             connection.execute(LIST_MIGRATION)
+            connection.execute(SUPPRESSION_MIGRATION)
+            connection.execute(VERIFICATION_MIGRATION)
+            ensure_partitions(connection)
 
     def local_workspace_exists(self) -> bool:
         with self.connect() as connection:

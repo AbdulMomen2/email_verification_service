@@ -44,6 +44,12 @@ class PacingSettings:
         default_factory=lambda: _pacing("rate_limit_backoff_min", 15) * 60
     )
 
+    # Spec 5.4: after the first timeout and its retries, leave the domain alone.
+    timeout_limit: int = field(default_factory=lambda: 1 + settings.get("retry.timeout_retries", 2))
+    timeout_cooloff_s: float = field(
+        default_factory=lambda: settings.get("retry.domain_cooloff_min", 60) * 60
+    )
+
     def interval_s(self, provider: str) -> float:
         per_min = self.provider_overrides.get(provider, self.domain_sessions_per_min)
         return 60.0 / per_min if per_min > 0 else 0.0
@@ -66,6 +72,7 @@ class Pacer:
         self._provider: dict[str, threading.BoundedSemaphore] = {}
         self._next_start: dict[str, float] = {}
         self._failures: dict[str, int] = defaultdict(int)
+        self._timeouts: dict[str, int] = defaultdict(int)
         self._open_until: dict[str, float] = {}
         self.active: dict[str, int] = defaultdict(int)
         self.peak: dict[str, int] = defaultdict(int)
@@ -123,13 +130,23 @@ class Pacer:
                     self.active[domain] -= 1
 
     def record(
-        self, domain: str, provider: str = "other", refused: bool = False, *, rate_limited=False
+        self,
+        domain: str,
+        provider: str = "other",
+        refused: bool = False,
+        *,
+        rate_limited: bool = False,
+        timed_out: bool = False,
     ) -> None:
         """Count consecutive refusals and trip the domain or provider breaker."""
         provider_key = f"provider:{provider}"
         with self._lock:
             if rate_limited:
                 self._trip(domain, self.settings.rate_limit_backoff_s)
+            self._timeouts[domain] = self._timeouts[domain] + 1 if timed_out else 0
+            if self._timeouts[domain] >= self.settings.timeout_limit:
+                self._trip(domain, self.settings.timeout_cooloff_s)
+                self._timeouts[domain] = 0
             if not refused:
                 self._failures[domain] = 0
                 self._failures[provider_key] = 0

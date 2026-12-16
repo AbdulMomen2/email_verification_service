@@ -44,6 +44,7 @@ class HealthReport:
     ready: bool
     public_ip: str | None
     checks: tuple[Check, ...] = field(default_factory=tuple)
+    healthy: str = "Live probing is healthy"
 
     @property
     def summary(self) -> str:
@@ -53,7 +54,7 @@ class HealthReport:
         warnings = [check.name for check in self.checks if check.status == "warn"]
         if warnings:
             return "Live probing works, with more UNKNOWN results expected: " + ", ".join(warnings)
-        return "Live probing is healthy"
+        return self.healthy
 
 
 def identity_from_environment() -> ProbeIdentity | None:

@@ -138,7 +138,7 @@ def create_app(
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["Content-Security-Policy"] = (
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-            "connect-src 'self'; img-src 'self' data:; base-uri 'none'; "
+            "connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; "
             "frame-ancestors 'none'; form-action 'self'"
         )
         if request.url.path.startswith("/api/"):

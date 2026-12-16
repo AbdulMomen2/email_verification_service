@@ -1,4 +1,3 @@
-import { JellyBlobMascot } from "feral-blob";
 import { useState } from "react";
 import { api, download } from "../lib/api.js";
 import { date, number, rate, reason } from "../lib/format.js";
@@ -35,7 +34,6 @@ function ReleaseCard({ campaign, onReleased }) {
   const preview = useLoad(() => api(`/campaigns/${campaign.id}/release-preview`).catch(error => ({ error })), [campaign.id, campaign.updated_at, campaign.setup_approved_at, campaign.releases.map(item => item.status).join()]);
   const [limit, setLimit] = useState("");
   const [busy, setBusy] = useState(false);
-  const [celebrate, setCelebrate] = useState(0);
   const data = preview.data;
   const allowed = data?.releasable ? Math.min(data.releasable, data.max_wave) : 0;
   const blocked = (data?.blockers || []).length > 0;
@@ -43,7 +41,6 @@ function ReleaseCard({ campaign, onReleased }) {
     setBusy(true);
     try {
       const created = await api(`/campaigns/${campaign.id}/releases`, { method: "POST", body: { limit: Number(limit || allowed) } });
-      setCelebrate(value => value + 1);
       toast.success(`Wave ${created.wave} prepared with ${number(created.row_count)} recipients. Approve it next.`);
       setLimit("");
       onReleased();
@@ -58,7 +55,6 @@ function ReleaseCard({ campaign, onReleased }) {
       {!data ? <Loading /> : data.error ? <Notice tone="amber" title="Not ready to prepare a wave">{data.error.message}</Notice> : (
         <div className="space-y-4">
           <div className="flex items-center gap-4">
-            <div className="size-20 shrink-0"><JellyBlobMascot mood={data.releasable && !blocked ? "happy" : "hmm"} celebrate={celebrate} eyeStyle="v2" /></div>
             <div>
               <p className="text-3xl font-semibold tabular-nums">{number(data.releasable)}</p>
               <p className="text-sm text-slate-500">eligible now, of {number(data.targets_in_run)} Targets in the run from {date(data.run?.created_at)}. Next wave may hold up to {number(data.max_wave)}.</p>

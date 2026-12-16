@@ -5,9 +5,16 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from oikko_email.ingest import Mapping, Table
+from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
+from oikko_email.saas.verification_store import contains
 
 IMPORT_RETENTION = timedelta(days=7)
 LEASE = timedelta(minutes=2)
+ROW_ORDER = {
+    "row": "r.row_no",
+    "status": "r.status, r.row_no",
+    "confidence": "(r.result->>'confidence')::numeric DESC NULLS LAST, r.row_no",
+}
 STAGES = ("queued", "parsing", "processing", "retrying", "exporting", "completed")
 
 
@@ -55,14 +62,30 @@ class ListStore:
     # ----- jobs ----------------------------------------------------------------
 
     def create_job(
-        self, tenant: str, import_id: UUID, job_type: str, mapping: dict, total: int, name: str
+        self,
+        tenant: str,
+        import_id: UUID,
+        job_type: str,
+        mapping: dict,
+        total: int,
+        name: str,
+        options: dict | None = None,
     ) -> dict:
         job_id = uuid4()
         with self.store.connect() as connection:
             connection.execute(
-                "INSERT INTO list_jobs (id, tenant, import_id, name, job_type, mapping, total)"
-                " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-                (job_id, tenant, import_id, name[:160], job_type, json.dumps(mapping), total),
+                "INSERT INTO list_jobs (id, tenant, import_id, name, job_type, mapping, total,"
+                " options) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                (
+                    job_id,
+                    tenant,
+                    import_id,
+                    name[:160],
+                    job_type,
+                    json.dumps(mapping),
+                    total,
+                    json.dumps(options or {}),
+                ),
             )
         return self.get_job(tenant, job_id)
 
@@ -78,9 +101,14 @@ class ListStore:
             job = dict(row)
             job["counts"] = self._counts(connection, job_id)
             job["providers"] = self._providers(connection, job_id)
+            job["waiting"] = connection.execute(
+                "SELECT count(*) AS n FROM list_job_rows WHERE job_id = %s"
+                " AND retry_at IS NOT NULL",
+                (job_id,),
+            ).fetchone()["n"]
         return _public(job)
 
-    def list_jobs(self, tenant: str, limit: int = 50) -> list[dict]:
+    def list_jobs(self, tenant: str, limit: int = 200) -> list[dict]:
         with self.store.connect() as connection:
             rows = connection.execute(
                 "SELECT j.*, i.filename, i.columns FROM list_jobs j"
@@ -118,10 +146,60 @@ class ListStore:
             cursor = connection.execute(
                 "UPDATE list_jobs SET status = 'cancelled', stage = 'cancelled',"
                 " finished_at = now(), updated_at = now(), lease_until = NULL"
-                " WHERE tenant = %s AND id = %s AND status IN ('queued', 'running')",
+                " WHERE tenant = %s AND id = %s"
+                " AND status IN ('queued', 'running', 'retry_wait')",
                 (tenant, job_id),
             )
             return cursor.rowcount == 1
+
+    def rename(self, tenant: str, job_id: UUID, name: str) -> bool:
+        with self.store.connect() as connection:
+            return (
+                connection.execute(
+                    "UPDATE list_jobs SET name = %s WHERE tenant = %s AND id = %s",
+                    (name[:160], tenant, job_id),
+                ).rowcount
+                == 1
+            )
+
+    def resume(self, tenant: str, job_id: UUID) -> str | None:
+        """Continue a stopped list, or check its unknown rows again.
+
+        Returns the new status, or None when there is nothing left to check."""
+        with self.store.connect() as connection:
+            job = connection.execute(
+                "SELECT status, processed, total, retry_round FROM list_jobs"
+                " WHERE tenant = %s AND id = %s FOR UPDATE",
+                (tenant, job_id),
+            ).fetchone()
+            if job is None or job["status"] not in {"completed", "failed", "cancelled"}:
+                return None
+            if job["processed"] < job["total"]:
+                status = "queued"
+            else:
+                # A new round: these rows get their full retry schedule again.
+                due = connection.execute(
+                    "UPDATE list_job_rows SET retry_at = now(), attempts = 0,"
+                    " first_checked_at = now()"
+                    " WHERE job_id = %s AND (status = 'unknown' OR retry_at IS NOT NULL)",
+                    (job_id,),
+                ).rowcount
+                if not due:
+                    return None
+                status = "retry_wait"
+            connection.execute(
+                "UPDATE list_jobs SET status = %s, stage = %s, error = NULL, finished_at = NULL,"
+                " lease_until = NULL, retry_at = now(), updated_at = now(),"
+                " retry_round = CASE WHEN %s THEN greatest(retry_round, 1) ELSE 0 END"
+                " WHERE id = %s",
+                (
+                    status,
+                    "retrying" if status == "retry_wait" else "queued",
+                    status == "retry_wait",
+                    job_id,
+                ),
+            )
+        return status
 
     def delete(self, tenant: str, job_id: UUID) -> bool:
         with self.store.connect() as connection:
@@ -136,21 +214,50 @@ class ListStore:
         job_id: UUID,
         *,
         status: str | None = None,
+        text: str = "",
+        row_numbers: list[int] | None = None,
+        sort: str = "row",
         offset: int = 0,
         limit: int = 100,
     ) -> list[dict]:
+        where, params = self._where(tenant, job_id, status, text, row_numbers)
         query = (
-            "SELECT r.row_no, r.source_row, r.status, r.result FROM list_job_rows r"
-            " JOIN list_jobs j ON j.id = r.job_id WHERE j.tenant = %s AND r.job_id = %s"
+            f"SELECT r.row_no, r.source_row, r.status, r.result, r.retry_at {where}"
+            f" ORDER BY {ROW_ORDER[sort]} OFFSET %s LIMIT %s"
+        )
+        params += [offset, limit]
+        with self.store.connect() as connection:
+            found = [dict(row) for row in connection.execute(query, params).fetchall()]
+        for row in found:
+            row["retry_at"] = row["retry_at"].isoformat() if row["retry_at"] else None
+        # R9: an address suppressed after the check is never shown or exported.
+        return mask_suppressed(SuppressionStore(self.store, tenant), found)
+
+    def count_rows(self, tenant: str, job_id: UUID, *, status: str | None, text: str) -> int:
+        where, params = self._where(tenant, job_id, status, text, None)
+        with self.store.connect() as connection:
+            return connection.execute(f"SELECT count(*) AS n {where}", params).fetchone()["n"]
+
+    @staticmethod
+    def _where(tenant, job_id, status, text, row_numbers) -> tuple[str, list]:
+        where = (
+            "FROM list_job_rows r JOIN list_jobs j ON j.id = r.job_id"
+            " WHERE j.tenant = %s AND r.job_id = %s"
         )
         params: list = [tenant, job_id]
         if status:
-            query += " AND r.status = ANY(%s)"
+            where += " AND r.status = ANY(%s)"
             params.append(status.split(","))
-        query += " ORDER BY r.row_no OFFSET %s LIMIT %s"
-        params += [offset, limit]
-        with self.store.connect() as connection:
-            return [dict(row) for row in connection.execute(query, params).fetchall()]
+        if text.strip():
+            where += (
+                " AND concat_ws(' ', r.result->>'input', r.result->>'email',"
+                " r.result->>'normalized') ILIKE %s"
+            )
+            params.append(contains(text))
+        if row_numbers is not None:
+            where += " AND r.row_no = ANY(%s)"
+            params.append(row_numbers)
+        return where, params
 
     # ----- worker side -----------------------------------------------------------
 
@@ -181,9 +288,17 @@ class ListStore:
         }
 
     def checkpoint(
-        self, job: dict, stage: str, results: list[tuple[int, int, str, dict]], processed: int
+        self,
+        job: dict,
+        stage: str,
+        results: list[tuple[int, int, str, dict]],
+        processed: int,
+        retries: dict[int, datetime] | None = None,
     ) -> bool:
-        """Write row results and progress atomically. False if the job was cancelled."""
+        """Write row results and progress atomically. False if the job was cancelled.
+
+        `retries` maps a row to its next check; rows without one are settled."""
+        retries = retries or {}
         with self.store.connect() as connection:
             current = connection.execute(
                 "SELECT status FROM list_jobs WHERE id = %s FOR UPDATE", (job["id"],)
@@ -192,10 +307,20 @@ class ListStore:
                 return False
             for row_no, source_row, status, result in results:
                 connection.execute(
-                    "INSERT INTO list_job_rows (job_id, row_no, source_row, status, result)"
-                    " VALUES (%s, %s, %s, %s, %s) ON CONFLICT (job_id, row_no) DO UPDATE SET"
-                    " status = EXCLUDED.status, result = EXCLUDED.result, updated_at = now()",
-                    (job["id"], row_no, source_row, status, json.dumps(result)),
+                    "INSERT INTO list_job_rows (job_id, row_no, source_row, status, result,"
+                    " retry_at) VALUES (%s, %s, %s, %s, %s, %s)"
+                    " ON CONFLICT (job_id, row_no) DO UPDATE SET"
+                    " status = EXCLUDED.status, result = EXCLUDED.result,"
+                    " retry_at = EXCLUDED.retry_at,"
+                    " attempts = list_job_rows.attempts + 1, updated_at = now()",
+                    (
+                        job["id"],
+                        row_no,
+                        source_row,
+                        status,
+                        json.dumps(result),
+                        retries.get(row_no),
+                    ),
                 )
             connection.execute(
                 "UPDATE list_jobs SET stage = %s, processed = greatest(processed, %s),"
@@ -204,24 +329,39 @@ class ListStore:
             )
         return True
 
-    def retryable_rows(self, job_id, sub_statuses: tuple[str, ...]) -> list[int]:
+    def heartbeat(self, job: dict) -> None:
+        """Keep the lease while a paced chunk is still being checked."""
+        with self.store.connect() as connection:
+            connection.execute(
+                "UPDATE list_jobs SET lease_until = %s WHERE id = %s AND status = 'running'",
+                (datetime.now(UTC) + LEASE, job["id"]),
+            )
+
+    def due_rows(self, job_id, until: datetime) -> dict[int, tuple[int, datetime]]:
+        """Rows whose next check is due: row number → (checks so far, first check)."""
         with self.store.connect() as connection:
             rows = connection.execute(
-                "SELECT row_no FROM list_job_rows WHERE job_id = %s AND"
-                " coalesce(result->>'sub_status', result->'verification'->>'sub_status') = ANY(%s)"
-                " ORDER BY row_no",
-                (job_id, list(sub_statuses)),
+                "SELECT row_no, attempts, first_checked_at FROM list_job_rows"
+                " WHERE job_id = %s AND retry_at <= %s ORDER BY row_no",
+                (job_id, until),
             ).fetchall()
-        return [row["row_no"] for row in rows]
+        return {row["row_no"]: (row["attempts"], row["first_checked_at"]) for row in rows}
 
-    def schedule_retry(self, job: dict, delay_s: int) -> None:
+    def schedule_retry(self, job: dict) -> bool:
+        """Park the job until its earliest pending row. False when no row is pending."""
         with self.store.connect() as connection:
+            row = connection.execute(
+                "SELECT min(retry_at) AS at FROM list_job_rows WHERE job_id = %s", (job["id"],)
+            ).fetchone()
+            if row["at"] is None:
+                return False
             connection.execute(
                 "UPDATE list_jobs SET status = 'retry_wait', stage = 'retrying',"
                 " retry_round = retry_round + 1, retry_at = %s, lease_until = NULL,"
                 " updated_at = now() WHERE id = %s AND status = 'running'",
-                (datetime.now(UTC) + timedelta(seconds=delay_s), job["id"]),
+                (row["at"], job["id"]),
             )
+        return True
 
     def finish(self, job: dict, status: str = "completed", error: str | None = None) -> None:
         with self.store.connect() as connection:

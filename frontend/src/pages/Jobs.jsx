@@ -1,158 +1,55 @@
+import { Plus } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.js";
-import { ago, number } from "../lib/format.js";
-import { go } from "../lib/router.js";
-import { FIELDS, MODES, modesFor } from "../lib/verdict.js";
-import { Badge, Button, Card, Empty, ErrorNote, FilePicker, Loading, PageHeader, Progress, Select, Table, Textarea, useLoad, useToast } from "../ui/kit.jsx";
+import { ago } from "../lib/format.js";
+import { jobActive, jobSummary } from "../lib/verdict.js";
+import { cx, Empty, ErrorNote, Input, LinkButton, Progress, Skeleton, useLoad } from "../ui/kit.jsx";
+import { SplitPage } from "../ui/Shell.jsx";
+import Job from "./Job.jsx";
+import NewList from "./NewList.jsx";
 
-const ACTIVE = ["queued", "running", "retry_wait"];
-const JOB_TONE = { queued: "slate", running: "blue", retry_wait: "amber", completed: "green", failed: "red", cancelled: "slate" };
-const JOB_LABEL = { queued: "Queued", running: "Running", retry_wait: "Waiting to retry", completed: "Completed", failed: "Failed", cancelled: "Cancelled" };
+const DOT = { running: "bg-sky-500", queued: "bg-sky-500", retry_wait: "bg-amber-500", failed: "bg-rose-500", completed: "bg-emerald-500" };
 
-export const JobBadge = ({ status }) => <Badge tone={JOB_TONE[status]}>{JOB_LABEL[status] || status}</Badge>;
+export default function Jobs({ route }) {
+  const { data, error, loading, reload } = useLoad(() => api("/svc/list-jobs"), [], { poll: jobs => jobs?.some(jobActive) });
+  const [term, setTerm] = useState("");
+  const creating = route.id === "new" || (!route.id && data?.length === 0);
+  const id = creating ? null : route.id || data?.[0]?.id;
+  const shown = (data || []).filter(job => (job.name || job.filename).toLowerCase().includes(term.trim().toLowerCase()));
 
-export default function Jobs() {
-  const { data, error, reload } = useLoad(() => api("/svc/list-jobs"), [], {
-    poll: jobs => jobs?.some(job => ACTIVE.includes(job.status)),
-  });
-  const [creating, setCreating] = useState(false);
-  return (
-    <>
-      <PageHeader title="Lists & jobs"
-        description="Upload any list (CSV, TSV, Excel, JSON or pasted). Oikko detects the columns, then verifies emails, finds missing ones, or both."
-        actions={!creating && <Button variant="primary" onClick={() => setCreating(true)}>New list job</Button>} />
-      {creating && <NewJob onCancel={() => setCreating(false)} />}
-      <ErrorNote error={error} onRetry={reload} />
-      <Card padded={false} className="mt-4">
-        {!data ? <Loading /> : (
-          <Table rowKey={job => job.id} rows={data} onRowClick={job => go(`#/jobs/${job.id}`)}
-            empty={<Empty title="No list jobs yet">Upload a list to verify or find emails in bulk.</Empty>}
-            columns={[
-              { key: "name", label: "List", render: job => <span className="font-medium">{job.name || job.filename}</span> },
-              { key: "job_type", label: "Mode", render: job => MODES[job.job_type]?.label || job.job_type },
-              { key: "status", label: "Status", render: job => <JobBadge status={job.status} /> },
-              { key: "progress", label: "Progress", render: job => (
-                <div className="w-40"><Progress value={job.processed} max={job.total} /><span className="text-xs text-slate-500">{number(job.processed)} / {number(job.total)}</span></div>
-              ) },
-              { key: "created_at", label: "Created", render: job => ago(job.created_at) },
-            ]} />
-        )}
-      </Card>
-    </>
-  );
-}
-
-function NewJob({ onCancel }) {
-  const toast = useToast();
-  const [file, setFile] = useState(null);
-  const [paste, setPaste] = useState("");
-  const [imported, setImported] = useState(null);
-  const [fields, setFields] = useState({});
-  const [mode, setMode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(null);
-
-  async function upload() {
-    setBusy(true);
-    setError(null);
-    try {
-      const body = file ? await file.arrayBuffer() : new TextEncoder().encode(paste);
-      const result = await api("/svc/imports", { method: "POST", raw: body, query: { filename: file?.name || "pasted.csv" } });
-      setImported(result);
-      const chosen = Object.fromEntries(Object.entries(result.mapping.fields).map(([key, value]) => [key, value ? value.index : null]));
-      setFields(chosen);
-      setMode(modesFor(chosen).modes.at(-1) || "");
-    } catch (failure) {
-      setError(failure);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function start() {
-    setBusy(true);
-    setError(null);
-    try {
-      const job = await api("/svc/list-jobs", { method: "POST", body: { import_id: imported.import_id, job_type: mode, mapping: fields } });
-      toast.success("List job started");
-      go(`#/jobs/${job.id}`);
-    } catch (failure) {
-      setError(failure);
-      setBusy(false);
-    }
-  }
-
-  const { modes, nameOnlyCompany } = modesFor(fields);
-  const mappedIndex = new Map(Object.entries(fields).filter(([, value]) => value !== null).map(([key, value]) => [value, key]));
-
-  return (
-    <Card title={imported ? "2. Check the columns" : "1. Add your list"} className="mb-4"
-      subtitle={imported ? `${number(imported.rows)} rows · ${imported.format.toUpperCase()}${imported.has_header ? "" : " · no header row detected"}` : "Any layout and any column names."}
-      actions={<Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>}>
-      <ErrorNote error={error} />
-      {!imported ? (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <FilePicker accept=".csv,.tsv,.txt,.xlsx,.json,text/csv" file={file} onFile={setFile} hint="CSV, TSV, Excel (.xlsx) or JSON" />
-          <div>
-            <Textarea rows={6} value={paste} onChange={event => setPaste(event.target.value)} disabled={Boolean(file)}
-              placeholder={"…or paste rows here, e.g.\nJane Doe, acme.com\njohn@beta.io"} />
-          </div>
-          <div className="lg:col-span-2"><Button variant="primary" busy={busy} disabled={!file && !paste.trim()} onClick={upload}>Upload and detect columns</Button></div>
-        </div>
-      ) : (
-        <>
-          {imported.warnings?.map(warning => <p key={warning} className="mb-2 text-xs text-amber-600">{warning}</p>)}
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {FIELDS.map(([key, label]) => (
-              <label key={key} className="text-sm">
-                <span className="flex items-center justify-between text-xs font-medium text-slate-500">
-                  {label}
-                  {imported.mapping.confidence[key] !== undefined && fields[key] === imported.mapping.fields[key]?.index &&
-                    <Badge tone={imported.mapping.confidence[key] > 0.75 ? "green" : "amber"}>auto {Math.round(imported.mapping.confidence[key] * 100)}%</Badge>}
+  const panel = (
+    <div className="flex max-h-72 flex-col p-4 lg:h-full lg:max-h-none">
+      <div className="flex h-8 shrink-0 items-center justify-between gap-2">
+        <h1 className="text-base font-semibold">Lists</h1>
+        <LinkButton size="sm" icon={Plus} href="#/jobs/new">New list</LinkButton>
+      </div>
+      {data?.length > 0 && <Input type="search" aria-label="Search lists" placeholder="Search lists…" autoComplete="off" value={term} onChange={event => setTerm(event.target.value)} className="mt-4 shrink-0" />}
+      <div className="-mx-2 mt-3 min-h-0 flex-1 overflow-y-auto">
+        {error && <div className="px-2 pb-2"><ErrorNote error={error} onRetry={reload} /></div>}
+        {!data && loading && <Skeleton rows={4} />}
+        {data?.length > 0 && !shown.length && <p className="px-2 py-3 text-[13px] text-muted">No list has that name.</p>}
+        <ul className="space-y-0.5">
+          {shown.map(job => (
+            <li key={job.id}>
+              <a href={`#/jobs/${job.id}`} aria-current={id === job.id ? "page" : undefined}
+                className={cx("block rounded-lg px-2.5 py-2 transition-colors", id === job.id ? "bg-raised" : "hover:bg-raised/60")}>
+                <span className="flex items-center gap-2">
+                  <span className={cx("size-2 shrink-0 rounded-full", DOT[job.status] || "bg-slate-400")} aria-hidden="true" />
+                  <span className="truncate text-sm font-medium">{job.name || job.filename}</span>
                 </span>
-                <Select value={fields[key] ?? ""} onChange={event => setFields(current => ({ ...current, [key]: event.target.value === "" ? null : Number(event.target.value) }))}>
-                  <option value="">— not in this list —</option>
-                  {imported.columns.map((column, index) => <option key={column} value={index}>{column}</option>)}
-                </Select>
-              </label>
-            ))}
-          </div>
-          <div className="mt-4 overflow-x-auto rounded-xl ring-1 ring-slate-200 dark:ring-slate-800">
-            <table className="min-w-full text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-950/40">
-                <tr>{imported.columns.map((column, index) => (
-                  <th key={column} className="whitespace-nowrap px-3 py-2 text-left font-semibold text-slate-600 dark:text-slate-300">
-                    {column}{mappedIndex.has(index) && <Badge tone="violet" className="ml-1">{FIELDS.find(([k]) => k === mappedIndex.get(index))[1]}</Badge>}
-                  </th>
-                ))}</tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {imported.preview.slice(0, 8).map((row, rowIndex) => (
-                  <tr key={rowIndex}>{row.map((cell, index) => (
-                    <td key={index} className={`max-w-56 truncate px-3 py-1.5 ${mappedIndex.has(index) ? "bg-brand-50/50 dark:bg-brand-500/10" : ""}`}>{cell}</td>
-                  ))}</tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <h3 className="mt-5 text-sm font-semibold">3. What should Oikko do?</h3>
-          {!modes.length && <p className="mt-1 text-sm text-rose-600">Map an email column to verify, or a person's name plus a company domain, website, work email or company name to find emails. The finder needs a person; company-only lists can't be searched yet.</p>}
-          <div className="mt-2 grid gap-2 sm:grid-cols-3">
-            {modes.map(key => (
-              <button key={key} type="button" onClick={() => setMode(key)}
-                className={`rounded-xl p-3 text-left ring-1 transition ${mode === key ? "bg-brand-50 ring-brand-400 dark:bg-brand-500/10" : "ring-slate-200 hover:ring-slate-300 dark:ring-slate-700"}`}>
-                <p className="text-sm font-medium">{MODES[key].label}</p>
-                <p className="text-xs text-slate-500">{MODES[key].help}</p>
-              </button>
-            ))}
-          </div>
-          {nameOnlyCompany && <p className="mt-2 text-xs text-amber-600">Only a company name is mapped: domains will be guessed and confirmed from company websites, which finds fewer people than a domain or website column.</p>}
-          <div className="mt-4 flex gap-2">
-            <Button variant="primary" busy={busy} disabled={!mode || !modes.includes(mode)} onClick={start}>Start {MODES[mode]?.label.toLowerCase() || "job"}</Button>
-            <Button onClick={() => setImported(null)}>Upload a different list</Button>
-          </div>
-        </>
-      )}
-    </Card>
+                <span className="mt-0.5 flex justify-between gap-2 pl-4 text-xs text-muted"><span className="truncate">{jobSummary(job)}</span><span className="shrink-0">{ago(job.created_at)}</span></span>
+                {job.status === "running" && <span className="mt-1.5 block pl-4"><Progress value={job.processed} max={job.total} /></span>}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </div>
+  );
+
+  return (
+    <SplitPage panelLabel="Lists" panel={panel}>
+      {creating ? <NewList onCreated={reload} canCancel={data?.length > 0} /> : id ? <Job key={id} id={id} route={route} onListChange={reload} /> : data ? <Empty title="No lists yet" /> : null}
+    </SplitPage>
   );
 }

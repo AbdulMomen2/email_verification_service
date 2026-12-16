@@ -86,19 +86,53 @@ class LocalBackend:
     def tenant(self) -> str:
         return CURRENT_TENANT.get()
 
-    def verify(self, emails: list[str]) -> list[dict]:
-        results = self.services.verifier(self.tenant).verify_many(emails)
+    def verify(self, emails: list[str], max_age_days: float | None = None) -> list[dict]:
+        if len(emails) == 1 and self.services.store is not None:
+            lookups = self.services.lookups()
+            results = [lookups.verify(self.tenant, emails[0], max_age_days)]
+        else:
+            verifier = self.services.verifier(self.tenant)
+            results = self._track(
+                "verify",
+                [{"email": email, "max_age_days": max_age_days} for email in emails],
+                [r.to_dict() for r in verifier.verify_many(emails, max_age_days=max_age_days)],
+            )
         if meter := self.services.usage():
             meter.add(self.tenant, "verifications", len(results))
-        return [summarize_verification(result.to_dict()) for result in results]
+            meter.add(self.tenant, "billable", sum(bool(r["billable"]) for r in results))
+        return [summarize_verification(result) for result in results]
+
+    def _track(self, kind: str, payloads: list[dict], results: list[dict]) -> list[dict]:
+        if self.services.store is None:
+            return results
+        lookups = self.services.lookups()
+        return [
+            lookups.track(kind, self.tenant, payload, result)
+            for payload, result in zip(payloads, results, strict=True)
+        ]
 
     def find(self, people: list[dict]) -> list[dict]:
         queries = [_person(person) for person in people]
-        results = self.services.finder(self.tenant).find_many(queries)
+        if len(queries) == 1 and self.services.store is not None:
+            results = [self.services.lookups().find(self.tenant, queries[0])]
+        else:
+            found = self.services.finder(self.tenant).find_many(queries)
+            results = self._track(
+                "find", [asdict(query) for query in queries], [r.to_dict() for r in found]
+            )
         if meter := self.services.usage():
             meter.add(self.tenant, "finds_attempted", len(results))
-            meter.add(self.tenant, "finds_valid", sum(r.status == "valid" for r in results))
-        return [summarize_find(result.to_dict()) for result in results]
+            meter.add(self.tenant, "finds_valid", sum(r["status"] == "valid" for r in results))
+            meter.add(self.tenant, "billable", sum(bool(r["billable"]) for r in results))
+        return [summarize_find(result) for result in results]
+
+    def lookup(self, request_id: str) -> dict:
+        if self.services.store is None:
+            raise ValueError("Without a job database every answer is already complete")
+        found = self.services.lookups().get(self.tenant, request_id)
+        if found is None:
+            raise ValueError("Lookup not found; it was deleted or has expired")
+        return _lookup_summary(found)
 
     def domain(self, domain: str) -> dict:
         facts = self.services.verifier(self.tenant).domain_facts(domain.strip().lower())
@@ -113,6 +147,7 @@ class LocalBackend:
             "ready": report.ready,
             "summary": report.summary,
             "checks": [asdict(check) for check in report.checks],
+            "canaries": self.services.canaries().all() if self.services.store else [],
         }
 
     def usage(self) -> dict:
@@ -210,6 +245,11 @@ class LocalBackend:
         return {"job_id": job_id, "offset": offset, "rows": [_row_summary(r) for r in rows]}
 
 
+def _lookup_summary(found: dict) -> dict:
+    summarize = summarize_find if found["kind"] == "find" else summarize_verification
+    return {**found, "result": summarize(found["result"])}
+
+
 def _row_summary(row: dict) -> dict:
     result = row["result"]
     summary = (
@@ -239,13 +279,22 @@ class HttpBackend:
             raise ValueError(f"Oikko API {response.status_code}: {detail}")
         return response.json() if response.content else None
 
-    def verify(self, emails: list[str]) -> list[dict]:
-        body = self._call("POST", "/verify", json={"emails": emails})
-        return [summarize_verification(result) for result in body["results"]]
+    def verify(self, emails: list[str], max_age_days: float | None = None) -> list[dict]:
+        one = len(emails) == 1
+        query = {"email": emails[0]} if one else {"emails": emails}
+        body = self._call("POST", "/verify", json={**query, "max_age_days": max_age_days})
+        results = [body["result"]] if one else body["results"]
+        return [summarize_verification(result) for result in results]
+
+    def lookup(self, request_id: str) -> dict:
+        return _lookup_summary(self._call("GET", f"/lookups/{request_id}"))
 
     def find(self, people: list[dict]) -> list[dict]:
-        body = self._call("POST", "/find", json={"people": people})
-        return [summarize_find(result) for result in body["results"]]
+        one = len(people) == 1
+        body = self._call(
+            "POST", "/find", json={"person": people[0]} if one else {"people": people}
+        )
+        return [summarize_find(result) for result in ([body["result"]] if one else body["results"])]
 
     def domain(self, domain: str) -> dict:
         return self._call("GET", f"/domains/{domain}")

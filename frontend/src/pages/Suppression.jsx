@@ -1,58 +1,61 @@
+import { Download, Plus } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, download } from "../lib/api.js";
 import { date, number } from "../lib/format.js";
-import {
-  Badge, Button, Card, Confirm, Dialog, Empty, ErrorNote, Field, FilePicker, Input, Loading,
-  PageHeader, Pagination, Select, Table, useLoad, useToast,
-} from "../ui/kit.jsx";
+import { Button, Card, Confirm, cx, Dialog, Empty, ErrorNote, Field, FilePicker, Input, PageHeader, Pagination, SearchBox, Select, Skeleton, Table, useLoad, useToast } from "../ui/kit.jsx";
 
-function AddDialog({ open, onClose, onDone }) {
+const SIZE = 50;
+const SOURCE = { manual: "Added by hand", import: "CSV import" };
+const sourceName = value => SOURCE[value] || (value || "").replaceAll("_", " ").replace(/^./, c => c.toUpperCase());
+
+function AddDialog({ onClose, onDone }) {
   const toast = useToast();
   const [mode, setMode] = useState("single");
-  const [form, setForm] = useState({ scope: "EMAIL", value: "", reason: "" });
+  const [form, setForm] = useState({ value: "", reason: "" });
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
   const [error, setError] = useState(null);
-  function close() { setForm({ scope: "EMAIL", value: "", reason: "" }); setFile(null); setError(null); onClose(); }
+
   async function submit(event) {
     event.preventDefault();
+    const value = form.value.trim().replace(/^@/, "");
+    if (mode === "single" && !value) return setProblem("Enter an email address or a domain");
+    if (mode === "file" && !file) return setError(new Error("Choose a CSV file"));
     setBusy(true);
     setError(null);
     try {
       const result = mode === "single"
-        ? await api("/suppressions", { method: "POST", body: form })
+        ? await api("/suppressions", { method: "POST", body: { scope: value.includes("@") ? "EMAIL" : "DOMAIN", value, reason: form.reason.trim() } })
         : await api("/suppressions/import", { method: "POST", csv: await file.text() });
-      toast.success(`${number(result.added)} added · ${number(result.already_present)} already present${result.invalid ? ` · ${number(result.invalid)} invalid` : ""}.`);
+      const parts = [`${number(result.added)} blocked`, result.already_present && `${number(result.already_present)} already blocked`, result.invalid && `${number(result.invalid)} not valid and skipped`];
+      toast.success(parts.filter(Boolean).join(", "));
       onDone();
-      close();
+      onClose();
     } catch (failure) {
       setError(failure);
-    } finally {
       setBusy(false);
     }
+    return undefined;
   }
   return (
-    <Dialog open={open} onClose={close} title="Add to suppression"
-      description="Suppressed addresses and domains are excluded from every run and re-checked at every release."
-      footer={<><Button onClick={close}>Cancel</Button><Button type="submit" form="suppress-form" variant="primary" busy={busy} disabled={mode === "file" && !file}>Add</Button></>}>
-      <form id="suppress-form" onSubmit={submit} className="space-y-4">
-        <div className="flex gap-2">
-          <Button size="sm" variant={mode === "single" ? "primary" : "secondary"} onClick={() => setMode("single")}>One entry</Button>
-          <Button size="sm" variant={mode === "file" ? "primary" : "secondary"} onClick={() => setMode("file")}>Import CSV</Button>
+    <Dialog open onClose={onClose} title="Block addresses"
+      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="block-form" variant="primary" busy={busy}>{mode === "single" ? "Block" : "Import file"}</Button></>}>
+      <form id="block-form" onSubmit={submit} noValidate className="space-y-4">
+        <div role="group" aria-label="How to add" className="inline-flex rounded-lg bg-raised p-0.5">
+          {[["single", "One entry"], ["file", "CSV file"]].map(([key, label]) => (
+            <button key={key} type="button" aria-pressed={mode === key} onClick={() => { setMode(key); setError(null); }}
+              className={cx("h-8 rounded-md px-3 text-[13px] font-medium", mode === key ? "bg-canvas text-ink" : "text-muted hover:text-ink")}>{label}</button>
+          ))}
         </div>
         {mode === "single" ? (
           <>
-            <div className="grid gap-4 sm:grid-cols-3">
-              <Field label="Type">{id => <Select id={id} value={form.scope} onChange={event => setForm({ ...form, scope: event.target.value })}><option value="EMAIL">Email</option><option value="DOMAIN">Domain</option></Select>}</Field>
-              <Field label={form.scope === "EMAIL" ? "Email address" : "Domain"} className="sm:col-span-2">
-                {id => <Input id={id} required value={form.value} placeholder={form.scope === "EMAIL" ? "name@company.com" : "company.com"} onChange={event => setForm({ ...form, value: event.target.value })} />}
-              </Field>
-            </div>
-            <Field label="Reason (optional)">{id => <Input id={id} value={form.reason} placeholder="Unsubscribed, asked not to be contacted…" onChange={event => setForm({ ...form, reason: event.target.value })} />}</Field>
+            <Field label="Email address or domain" hint="A domain blocks every address on it" error={problem}>
+              {id => <Input id={id} autoComplete="off" spellCheck={false} maxLength={320} aria-invalid={Boolean(problem)} value={form.value} placeholder="name@company.com or company.com…" onChange={event => { setForm({ ...form, value: event.target.value }); setProblem(""); }} />}
+            </Field>
+            <Field label="Reason (optional)">{id => <Input id={id} autoComplete="off" maxLength={200} value={form.reason} onChange={event => setForm({ ...form, reason: event.target.value })} />}</Field>
           </>
-        ) : (
-          <FilePicker file={file} onFile={setFile} hint="Columns: scope,value[,reason] — or a single email or domain column" />
-        )}
+        ) : <FilePicker file={file} onFile={chosen => { setFile(chosen); setError(null); }} hint="One column named email or domain, or the columns scope, value and reason" />}
         <ErrorNote error={error} />
       </form>
     </Dialog>
@@ -60,83 +63,84 @@ function AddDialog({ open, onClose, onDone }) {
 }
 
 function ReasonDialog({ entry, onClose, onDone }) {
-  const toast = useToast();
-  const [value, setValue] = useState("");
-  useEffect(() => { if (entry) setValue(entry.reason); }, [entry]);
+  const [value, setValue] = useState(entry.reason || "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
   async function save(event) {
     event.preventDefault();
+    setBusy(true);
     try {
-      await api(`/suppressions/${entry.id}`, { method: "PATCH", body: { reason: value } });
-      toast.success("Reason updated.");
+      await api(`/suppressions/${entry.id}`, { method: "PATCH", body: { reason: value.trim() } });
       onDone();
       onClose();
-    } catch (error) {
-      toast.error(error.message);
+    } catch (failure) {
+      setError(failure);
+      setBusy(false);
     }
   }
   return (
-    <Dialog open={!!entry} onClose={onClose} title={entry ? `Edit ${entry.value}` : ""}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="reason-form" variant="primary">Save</Button></>}>
-      <form id="reason-form" onSubmit={save}><Field label="Reason">{id => <Input id={id} value={value} onChange={event => setValue(event.target.value)} />}</Field></form>
+    <Dialog open onClose={onClose} title={`Reason for ${entry.value}`} footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="reason-form" variant="primary" busy={busy}>Save reason</Button></>}>
+      <form id="reason-form" onSubmit={save} className="space-y-3"><Field label="Reason">{id => <Input id={id} autoComplete="off" maxLength={200} value={value} onChange={event => setValue(event.target.value)} />}</Field><ErrorNote error={error} /></form>
     </Dialog>
   );
 }
 
 export default function Suppression() {
   const toast = useToast();
-  const [search, setSearch] = useState("");
-  const [query, setQuery] = useState({ q: "", scope: "" });
-  const [page, setPage] = useState(1);
+  const [filter, setFilter] = useState({ q: "", scope: "", page: 1 });
   const [selected, setSelected] = useState(new Set());
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState(null);
   const [confirm, setConfirm] = useState(false);
-  const size = 50;
-  const { data, error, reload } = useLoad(() => api("/suppressions", { query: { ...query, page, size } }), [query, page]);
-  useEffect(() => {
-    const timer = setTimeout(() => { setQuery(current => ({ ...current, q: search })); setPage(1); }, 300);
-    return () => clearTimeout(timer);
-  }, [search]);
+  const [busy, setBusy] = useState(false);
+  const { data, error, reload } = useLoad(() => api("/suppressions", { query: { ...filter, size: SIZE } }), [filter]);
+  useEffect(() => { setSelected(new Set()); }, [filter]);
+  const filtered = Boolean(filter.q || filter.scope);
+
+  async function save() {
+    setBusy(true);
+    try { await download("/suppressions/export", "oikko-blocked.csv"); } catch (failure) { toast.error(failure.message); } finally { setBusy(false); }
+  }
+  async function unblock() {
+    const result = await api("/suppressions/delete", { method: "POST", body: { ids: [...selected] } });
+    toast.success(`${number(result.deleted)} unblocked`);
+    setSelected(new Set());
+    if (data.rows.length === selected.size && filter.page > 1) setFilter({ ...filter, page: filter.page - 1 });
+    else reload();
+  }
   const columns = [
-    { key: "value", label: "Entry", render: row => <span className="font-medium">{row.value}</span> },
-    { key: "scope", label: "Type", render: row => <Badge tone={row.scope === "DOMAIN" ? "violet" : "slate"}>{row.scope === "DOMAIN" ? "Domain" : "Email"}</Badge> },
-    { key: "reason", label: "Reason", render: row => row.reason || <span className="text-slate-400">—</span> },
-    { key: "source", label: "Source", render: row => <span className="text-xs text-slate-500">{row.source}</span> },
-    { key: "added", label: "Added", render: row => <span className="text-xs text-slate-500">{date(row.created_at)}</span> },
-    { key: "edit", label: "", render: row => <Button size="sm" variant="ghost" onClick={event => { event.stopPropagation(); setEditing(row); }}>Edit</Button> },
+    { key: "value", label: "Address or domain", render: row => <span className="break-all font-medium">{row.value}</span> },
+    { key: "scope", label: "Type", render: row => (row.scope === "DOMAIN" ? "Domain" : "Email") },
+    { key: "reason", label: "Reason", render: row => row.reason || <span className="text-muted">—</span> },
+    { key: "source", label: "Added from", render: row => <span className="text-muted">{sourceName(row.source)}</span> },
+    { key: "added", label: "Added", render: row => <span className="whitespace-nowrap text-muted">{date(row.created_at)}</span> },
+    { key: "edit", label: <span className="sr-only">Actions</span>, render: row => <Button size="sm" variant="ghost" aria-label={`Edit the reason for ${row.value}`} onClick={() => setEditing(row)}>Edit reason</Button> },
   ];
   return (
     <>
-      <PageHeader title="Suppression" description="People and domains you must never email. Checked when runs start and again whenever a wave is released."
-        actions={<>
-          <Button onClick={() => download("/suppressions/export", "suppression.csv").catch(failure => toast.error(failure.message))}>Export</Button>
-          <Button variant="primary" onClick={() => setAdding(true)}>Add entries</Button>
-        </>} />
-      {data?.by_source?.length > 0 && (
-        <div className="mb-4 flex flex-wrap gap-2">{data.by_source.map(item => <Badge key={item.source}>{item.source}: {number(item.n)}</Badge>)}</div>
-      )}
-      <ErrorNote error={error} onRetry={reload} />
+      <PageHeader title="Blocked" description="These addresses and domains are never checked, found or exported in this workspace."
+        actions={<><Button icon={Download} busy={busy} disabled={!data?.total && !filtered} onClick={save}>Export</Button><Button variant="primary" icon={Plus} onClick={() => setAdding(true)}>Block addresses</Button></>} />
+      {error && <div className="mb-4"><ErrorNote error={error} onRetry={reload} /></div>}
       <Card padded={false}>
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 p-4 dark:border-slate-800">
-          <Input type="search" placeholder="Search entries or reasons…" value={search} onChange={event => setSearch(event.target.value)} className="w-full max-w-xs" aria-label="Search suppression" />
-          <Select value={query.scope} onChange={event => { setQuery({ ...query, scope: event.target.value }); setPage(1); }} className="w-auto" aria-label="Filter by type">
+        <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2.5">
+          <SearchBox label="Search blocked" value={filter.q} onChange={q => setFilter({ ...filter, q, page: 1 })} className="w-56" />
+          <Select value={filter.scope} onChange={event => setFilter({ ...filter, scope: event.target.value, page: 1 })} className="h-8 w-auto text-[13px]" aria-label="Type">
             <option value="">Emails and domains</option><option value="EMAIL">Emails</option><option value="DOMAIN">Domains</option>
           </Select>
-          {selected.size > 0 && <Button size="sm" variant="danger" className="ml-auto" onClick={() => setConfirm(true)}>Remove {selected.size}</Button>}
+          {selected.size > 0 && <Button size="sm" className="ml-auto" onClick={() => setConfirm(true)}>Unblock {number(selected.size)}</Button>}
         </div>
-        {!data ? <Loading /> : (
+        {!data ? !error && <Skeleton rows={5} /> : (
           <>
             <Table columns={columns} rows={data.rows} rowKey={row => row.id} selectable selected={selected} onSelect={setSelected}
-              empty={<Empty title="Nothing suppressed yet" mood="sleepy" action={<Button variant="primary" onClick={() => setAdding(true)}>Add entries</Button>}>Import past unsubscribes, bounces and do-not-contact requests before your first send.</Empty>} />
-            <Pagination page={page} size={size} total={data.total} onPage={setPage} />
+              empty={filtered ? <Empty title="No entries match" /> : <Empty title="Nothing is blocked" />} />
+            <Pagination page={filter.page} size={SIZE} total={data.total} onPage={page => setFilter({ ...filter, page })} />
           </>
         )}
       </Card>
-      <AddDialog open={adding} onClose={() => setAdding(false)} onDone={reload} />
-      <ReasonDialog entry={editing} onClose={() => setEditing(null)} onDone={reload} />
-      <Confirm open={confirm} onClose={() => setConfirm(false)} title={`Remove ${selected.size} entries?`} confirmLabel="Remove"
-        onConfirm={async () => { const result = await api("/suppressions/delete", { method: "POST", body: { ids: [...selected] } }); toast.success(`Removed ${result.deleted}.`); setSelected(new Set()); reload(); }}>
-        These addresses could be released again in future waves. Only remove entries added by mistake.
+      {adding && <AddDialog onClose={() => setAdding(false)} onDone={reload} />}
+      {editing && <ReasonDialog entry={editing} onClose={() => setEditing(null)} onDone={reload} />}
+      <Confirm open={confirm} onClose={() => setConfirm(false)} onConfirm={unblock} confirmLabel="Unblock" danger={false} title={selected.size === 1 ? "Unblock this entry?" : `Unblock ${number(selected.size)} entries?`}>
+        <p>They can be checked, found and exported again.</p>
       </Confirm>
     </>
   );

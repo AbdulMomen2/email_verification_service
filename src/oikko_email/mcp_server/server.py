@@ -19,7 +19,8 @@ Oikko has two services that can be used alone or in sequence.
    control). Statuses: valid, invalid, accept_all (domain accepts everything, so
    the mailbox cannot be proven; a score 0-100 says how likely it is), risky
    (role address, disposable, full mailbox, possible typo, low-score accept-all),
-   unknown (no answer about the mailbox; final=false means a retry is pending)
+   unknown (no answer about the mailbox; final=false means checks go on in the
+   background: call get_lookup with the request_id after retry_after_seconds)
    and do_not_mail (suppressed). Every result has a sub_status and reasons.
 2. Email finder: finds a PERSON's work email from their name plus the company
    domain, website or any work email at the company. It learns the company's
@@ -34,6 +35,14 @@ read get_job_rows). Treat accept_all, risky and unknown as unconfirmed.
 """
 
 Person = dict[str, str]
+MaxAge = Annotated[
+    float | None,
+    Field(
+        description="Re-check a cached verdict older than this many days (use 7 before sending)",
+        ge=0,
+        le=365,
+    ),
+]
 
 
 def build_server(backend, *, http: bool = False, mounted: bool = False) -> FastMCP:
@@ -52,16 +61,25 @@ def build_server(backend, *, http: bool = False, mounted: bool = False) -> FastM
     @server.tool()
     def verify_email(
         email: Annotated[str, Field(description="The email address to verify", max_length=320)],
+        max_age_days: MaxAge = None,
     ) -> dict:
         """Verify one email address: valid, invalid, accept_all, risky, unknown or do_not_mail."""
-        return backend.verify([email])[0]
+        return backend.verify([email], max_age_days)[0]
 
     @server.tool()
     def verify_emails(
         emails: Annotated[list[str], Field(description="Up to 100 addresses", max_length=100)],
+        max_age_days: MaxAge = None,
     ) -> list[dict]:
         """Verify up to 100 addresses at once (one SMTP session per domain)."""
-        return backend.verify(emails)
+        return backend.verify(emails, max_age_days)
+
+    @server.tool()
+    def get_lookup(
+        request_id: Annotated[str, Field(description="request_id of a result with final=false")],
+    ) -> dict:
+        """The current answer of an unfinished verify or find: status pending, done or failed."""
+        return backend.lookup(request_id)
 
     @server.tool()
     def find_email(

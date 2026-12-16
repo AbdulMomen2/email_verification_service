@@ -1,9 +1,7 @@
-# Oikko workspace app
+# Oikko web app
 
-React + Tailwind front end for the signed-in workspace API (`/api/app`). FastAPI
-serves the production build from `frontend/dist`. Feral UI elements are used as
-accents: the `feral-blob` mascot (sign-in, empty states, confirmations, sign-out),
-the `pullcord` dark-mode switch and `torph` animated counters. All are MIT licensed.
+React and Tailwind front end for the signed-in API (`/api/app`). FastAPI serves the
+production build from `frontend/dist`. Icons are Lucide; the Figtree font is bundled.
 
 ## Run locally
 
@@ -27,16 +25,26 @@ machine API. The browser uses an HttpOnly session cookie and sends an
 For an existing PostgreSQL server, use the
 [hosted database setup](../docs/POSTGRESQL.md).
 
-## What the workspace stores
+## Pages
 
-| Page | Data and actions |
+| Page | What it does |
 | --- | --- |
-| Contact lists | Upload a CSV (all columns kept), rename, describe, delete; add, edit, search, filter, bulk-delete contacts; export with latest decisions. |
-| Verification runs | Run a list with a campaign profile; progress, Target/Review/Excluded split, blockers with next actions, stage counts, downloads, "needs verification" file with cost estimate; delete or re-run. Runs are kept until deleted. |
-| Mailbox evidence | Import Bouncer, ZeroBounce or generic results with check date and expiry; delete imports. High-risk addresses are suppressed automatically. |
-| Suppression | Add, import, search, edit reason, remove and export email and domain entries. |
-| Campaigns | Create/edit/pause/complete/delete; readiness checklist; release waves (re-checks suppression and evidence, skips already released); manifests; download wave CSV with company columns; mark sent or cancel; import ESP events; bounce/complaint rates, exact 95% bound and stop rules. |
-| Settings | Profile, password, workspace name and default sending domain, campaign profile reference. |
+| Find | Name and company (domain, website, work email or name) to a work email. Results are saved, searchable, exportable and can be checked again. |
+| Verify | Up to 100 emails at once; more become a list. Same saved results table. |
+| Lists | Upload or paste rows, set the columns, then verify, find, or both. Live progress, filters, sort, search, export, stop, resume, recheck unknown rows. |
+| Blocked | Addresses and domains that are never checked, found or exported. |
+| Usage, System status, Settings | Daily counts; mail server access; profile, workspace and password. |
+| Campaigns | Optional add-on (`OIKKO_FEATURE_CAMPAIGNS=1`): contact lists, runs, evidence, campaigns. |
+
+## How it is put together
+
+- `lib/router.js`: hash routes. Filters, page and the open result are in the URL.
+- `lib/api.js`: every request, its timeout, and the message shown for each failure. Losing
+  the server shows a bar (`ui/connection.jsx`); pages reload when it answers again.
+- `ui/kit.jsx`: shared controls. `ui/grid.jsx`: results tables. `ui/Lookups.jsx`: the results
+  view of Find and Verify. `ui/ResultPanel.jsx`: the details panel.
+- Colours come from the variables in `styles.css`. Chrome is neutral; colour marks verdicts
+  and the main action.
 
 ## Checks
 

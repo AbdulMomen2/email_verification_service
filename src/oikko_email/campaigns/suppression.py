@@ -3,6 +3,7 @@
 import csv
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,12 +14,16 @@ from oikko_email.verification.address import Address, inspect_address
 class Suppression:
     emails: frozenset[str]
     domains: frozenset[str]
+    # The list shared by every workspace, as a check on a lowercase address.
+    shared: Callable[[str], bool] | None = None
 
     def match(self, address: Address) -> str | None:
         if address.normalized in self.emails:
             return "SUPPRESSED_EMAIL"
         if address.domain in self.domains:
             return "SUPPRESSED_DOMAIN"
+        if self.shared and address.normalized and self.shared(address.normalized.lower()):
+            return "SUPPRESSED_EMAIL"
         return None
 
 

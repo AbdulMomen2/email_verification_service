@@ -7,8 +7,9 @@ over Streamable HTTP at `/mcp` on the Oikko API.
 
 | Tool | What it does |
 | --- | --- |
-| `verify_email(email)` | Verdict (`valid`, `invalid`, `accept_all`, `risky`, `unknown`, `do_not_mail`), sub-status, confidence, reasons, `final`, `billable` and the evidence trail. |
-| `verify_emails(emails)` | Up to 100 addresses; one SMTP session per domain. |
+| `verify_email(email, max_age_days?)` | Verdict (`valid`, `invalid`, `accept_all`, `risky`, `unknown`, `do_not_mail`), sub-status, confidence, reasons, `final`, `billable` and the evidence trail. |
+| `verify_emails(emails, max_age_days?)` | Up to 100 addresses; one SMTP session per domain. |
+| `get_lookup(request_id)` | The answer of a verify or find that returned `final: false`: `pending`, `done` or `failed`. |
 | `find_email(full_name or first_name+last_name, domain or website or company_email)` | A person's work email. Status `valid` only when the mail server confirmed the mailbox; `not_found` carries the reason. |
 | `find_emails(people)` | Up to 25 people; people at one company share pattern learning. |
 | `check_domain(domain)` | MX, provider (Google, Microsoft 365, gateway, ...) and catch-all state. |

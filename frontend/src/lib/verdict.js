@@ -1,18 +1,20 @@
+import { date, number, reason } from "./format.js";
+
 // Labels, tones and explanations for verifier and finder results.
 
 // Spec 5.12 taxonomy, shared by the verifier and the finder.
 export const VERIFY_STATUS = {
   valid: { label: "Valid", tone: "green", help: "The mail server confirmed this mailbox exists." },
   invalid: { label: "Invalid", tone: "red", help: "The address cannot receive mail." },
-  accept_all: { label: "Accept-all", tone: "amber", help: "The domain accepts every address, so the mailbox cannot be proven. The score says how likely it is to deliver; keep low-confidence accept-all addresses to about 2–5% of a list." },
-  risky: { label: "Risky", tone: "amber", help: "Might deliver, but not a safe cold target: role address, disposable domain, full mailbox, likely typo or a low-score accept-all." },
-  unknown: { label: "Unknown", tone: "slate", help: "No answer about the mailbox (greylisted, blocked or timed out). Not billed; retried when possible." },
-  do_not_mail: { label: "Do not mail", tone: "red", help: "This address is on the suppression list." },
+  accept_all: { label: "Accept-all", tone: "amber", help: "The domain accepts every address, so this mailbox can’t be confirmed. The score estimates how likely it is to exist." },
+  risky: { label: "Risky", tone: "amber", help: "Mail may be delivered, but the address is a role inbox, disposable, full, or can’t be confirmed." },
+  unknown: { label: "Unknown", tone: "slate", help: "The mail server gave no definite answer." },
+  do_not_mail: { label: "Blocked", tone: "red", help: "This address is blocked." },
 };
 
 export const FIND_STATUS = {
-  not_found: { label: "Not found", tone: "red", help: "No address can be returned for this person; the sub-status says why." },
-  existing_email: { label: "Existing email", tone: "blue", help: "The row already had an email; it was verified." },
+  not_found: { label: "Not found", tone: "red", help: "No address could be confirmed for this person." },
+  existing_email: { label: "Existing email", tone: "blue", help: "The row already had an email, so it was verified." },
 };
 
 export const ALL_STATUS = { ...VERIFY_STATUS, ...FIND_STATUS };
@@ -25,7 +27,7 @@ export const STEP_LABELS = {
   name: "Name",
   domain: "Company domain",
   syntax: "Syntax",
-  cache: "Cache",
+  cache: "Saved answer",
   domain_signals: "Domain signals",
   dns: "DNS / MX",
   provider: "Mail provider",
@@ -38,7 +40,7 @@ export const STEP_LABELS = {
   pattern_learning: "Pattern learning",
   candidates: "Candidates",
   verify: "Verification",
-  suppression: "Suppression list",
+  suppression: "Blocked list",
   catch_all_score: "Accept-all score",
   domain_guess: "Domain guess",
   verdict: "Verdict",
@@ -62,17 +64,17 @@ export const SUB_STATUS = {
   mailbox_full: "Mailbox full",
   possible_typo: "Likely typo in the domain",
   possible_trap: "Possible spam trap",
-  greylisted: "Greylisted or rate-limited (retry later)",
-  blocked: "Probe blocked by server policy",
-  timeout: "Timed out",
-  cannot_verify: "Server would not say",
-  infra_error: "Our probe infrastructure was refused",
-  suppressed: "On the suppression list",
+  greylisted: "The server asked to try again later",
+  blocked: "The server’s policy refused the check",
+  timeout: "The server did not answer in time",
+  cannot_verify: "The server does not reveal whether mailboxes exist",
+  infra_error: "The mail server refused this server’s IP address",
+  suppressed: "Blocked: this address must not be contacted",
   all_candidates_rejected: "Every likely address was rejected",
   no_work_email_likely: "Role unlikely to have a work mailbox",
   ambiguous_person: "Several people share this name",
   personal_domain: "Personal mail domain (Gmail, Outlook…)",
-  person_required: "A person's name is required",
+  person_required: "This row has no person’s name",
   domain_unresolved: "No company domain found",
 };
 
@@ -88,7 +90,7 @@ export const FIELDS = [
   ["domain", "Company domain"],
   ["website", "Website"],
   ["middle_name", "Middle name"],
-  ["alias", "Alias / call name"],
+  ["alias", "Nickname"],
   ["title", "Job title"],
   ["country", "Country"],
   ["company_size", "Company size"],
@@ -111,19 +113,47 @@ export function modesFor(fields) {
 }
 
 export const MODES = {
-  verify: { label: "Verify emails", help: "Check every address in the email column." },
-  find: { label: "Find emails", help: "Find each person's work email, verified." },
-  find_missing: { label: "Find missing, verify the rest", help: "Verify rows that have an email; find the others." },
+  verify: { label: "Verify emails", help: "Checks every address in the email column." },
+  find: { label: "Find emails", help: "Finds and verifies each person’s work email." },
+  find_missing: { label: "Find missing, verify the rest", help: "Verifies rows with an email and finds the others." },
 };
 
-// Pipeline stages shown on the job page.
-export function stagesFor(job) {
-  const order = ["queued", "processing", "retrying", "completed"];
-  const status = job?.status;
-  let current = "queued";
-  if (status === "running") current = job.stage?.startsWith("retrying") ? "retrying" : "processing";
-  if (status === "retry_wait") current = "retrying";
-  if (["completed", "failed", "cancelled"].includes(status)) current = "completed";
-  const index = order.indexOf(current);
-  return order.map((key, i) => ({ key, state: i < index ? "done" : i === index ? (status === "failed" ? "failed" : status === "cancelled" ? "cancelled" : status === "completed" ? "done" : "active") : "todo" }));
+// Statuses in the order people act on them.
+export const STATUS_ORDER = ["valid", "accept_all", "risky", "unknown", "invalid", "not_found", "do_not_mail"];
+
+const PROVIDERS = {
+  google: "Google", microsoft365: "Microsoft 365", outlook_consumer: "Outlook.com", yahoo: "Yahoo", icloud: "iCloud",
+  gmx: "GMX", proton: "Proton", zoho: "Zoho", fastmail: "Fastmail", yandex: "Yandex", godaddy: "GoDaddy", ionos: "IONOS",
+  ovh: "OVH", namecheap: "Namecheap", rackspace: "Rackspace", self_hosted: "Own mail server", proofpoint: "Proofpoint",
+  mimecast: "Mimecast", barracuda: "Barracuda", cisco: "Cisco", broadcom: "Broadcom", forcepoint: "Forcepoint",
+  sophos: "Sophos", trendmicro: "Trend Micro", none: "None",
+};
+export const providerLabel = value => (value ? PROVIDERS[value] || value.replaceAll("_", " ") : "—");
+
+// Engine details carry codes (MX_PRESENT, self_hosted); show them in words.
+export const stepDetail = text => (text || "")
+  .replace(/\b[A-Z]+(?:_[A-Z]+)+\b/g, code => reason(code))
+  .replace(/\bself_hosted\b/g, "own mail server")
+  .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:\+00:00|Z)/g, stamp => date(stamp))
+  .replace(/\(prior\)/g, "")
+  .replace(/\s+,/g, ",");
+
+const SOURCE = {
+  prior: "Common email patterns", learned_pattern: "The company’s usual pattern", published: "Published on the company website",
+  website: "Company website", input: "Your list",
+};
+export const sourceLabel = value => (value ? SOURCE[value] || value.replaceAll("_", " ").replace(/^./, c => c.toUpperCase()) : "—");
+
+export const jobActive = job => ["queued", "running", "retry_wait"].includes(job?.status);
+
+// One line about where a list stands.
+export function jobSummary(job) {
+  const rows = `${number(job.total)} ${job.total === 1 ? "row" : "rows"}`;
+  if (job.status === "queued") return `${rows}, waiting to start`;
+  if (job.status === "running") return `${number(job.processed)} of ${rows}`;
+  if (job.status === "retry_wait") return `${rows}, some being retried`;
+  if (job.status === "failed") return `Stopped at ${number(job.processed)} of ${rows}`;
+  if (job.status === "cancelled" && job.processed < job.total) return `Cancelled at ${number(job.processed)} of ${rows}`;
+  const good = (job.counts?.valid || 0);
+  return `${rows}, ${number(good)} valid`;
 }

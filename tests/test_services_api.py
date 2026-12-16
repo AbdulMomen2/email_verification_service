@@ -1,7 +1,9 @@
+import asyncio
 import csv
 import hashlib
 import io
 import os
+import time
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -37,6 +39,7 @@ def store():
         connection.execute(
             "DELETE FROM list_imports WHERE tenant LIKE 'svc-%%';"
             " DELETE FROM verifier_results WHERE tenant LIKE 'svc-%%';"
+            " TRUNCATE suppression, lookup_requests, verification_attempts, provider_canaries;"
             " TRUNCATE verifier_domains, finder_domain_patterns;"
             " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%'"
         )
@@ -211,13 +214,29 @@ async def test_verify_job_resumes_and_retries(client, store, services, monkeypat
     assert state["status"] == "retry_wait" and state["stage"] == "retrying"
     assert state["counts"] == {"valid": 1, "invalid": 2, "unknown": 1, "risky": 1}
 
-    # Make the retry due now; the greylisted row stays unknown after both rounds.
-    for _ in range(2):
+    # A retry that is still greylisted waits longer; after 24 h the row settles as unknown.
+    def make_due(first_checked: str) -> None:
         with store.connect() as connection:
+            connection.execute(
+                "UPDATE list_job_rows SET retry_at = now(), first_checked_at = now() - %s::interval"
+                " WHERE job_id = %s AND retry_at IS NOT NULL",
+                (first_checked, job["id"]),
+            )
             connection.execute("UPDATE list_jobs SET retry_at = now() WHERE id = %s", (job["id"],))
-        drain(store, services)
+
+    make_due("10 minutes")
+    drain(store, services)
+    waiting = (await client.get(f"/api/v1/list-jobs/{job['id']}", headers=ALPHA)).json()
+    assert waiting["status"] == "retry_wait" and waiting["waiting"] == 1
+    make_due("24 hours")
+    drain(store, services)
     final = (await client.get(f"/api/v1/list-jobs/{job['id']}", headers=ALPHA)).json()
-    assert final["status"] == "completed" and final["retry_round"] == 2
+    assert final["status"] == "completed" and final["waiting"] == 0
+    assert final["counts"] == state["counts"]  # never turned into invalid (R2)
+    rows = (await client.get(f"/api/v1/list-jobs/{job['id']}/rows", headers=ALPHA)).json()["rows"]
+    assert all(row["result"]["final"] for row in rows)
+    usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
+    assert usage["verifications"] == 3  # the resumed rows once each; retries are not new requests
     listed = (await client.get("/api/v1/list-jobs", headers=ALPHA)).json()
     assert listed[0]["id"] == job["id"]
 
@@ -242,3 +261,223 @@ async def test_cancel_and_delete(client, store, services):
     assert state["status"] == "cancelled" and state["processed"] == 0
     assert (await client.delete(f"/api/v1/list-jobs/{job['id']}", headers=ALPHA)).status_code == 204
     assert (await client.get(f"/api/v1/list-jobs/{job['id']}", headers=ALPHA)).status_code == 404
+
+
+@pytest.mark.anyio
+async def test_unfinished_lookup_is_completed_in_the_background(client, store, services):
+    body = {"email": "greylist@fixture.example.org"}
+    first = (await client.post("/api/v1/verify", json=body, headers=ALPHA)).json()["result"]
+    assert (first["status"], first["final"]) == ("unknown", False)
+    path = f"/api/v1/lookups/{first['request_id']}"
+    pending = (await client.get(path, headers=ALPHA)).json()
+    assert pending["status"] == "pending" and pending["next_check_at"]
+    assert (await client.get(path, headers=BETA)).status_code == 404
+
+    lookups = services.lookups()
+    assert not lookups.run_due()  # not due yet
+    with store.connect() as connection:
+        connection.execute(
+            "UPDATE lookup_requests SET retry_at = now(), created_at = now() - interval '24 hours'"
+        )
+    assert lookups.run_due()
+    done = (await client.get(path, headers=ALPHA)).json()
+    assert done["status"] == "done" and done["next_check_at"] is None
+    assert done["result"]["status"] == "unknown" and done["result"]["final"]
+    usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
+    assert usage["verifications"] == 1 and not usage.get("billable")
+
+    history = await client.post("/api/v1/verify/history", json=body, headers=ALPHA)
+    assert [item["attempt"] for item in history.json()["attempts"]] == [2, 1]
+    assert history.json()["attempts"][0]["smtp_code"] == 451
+    other = await client.post("/api/v1/verify/history", json=body, headers=BETA)
+    assert other.json()["attempts"] == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("kind", ["verify", "find"])
+async def test_slow_server_answers_within_the_budget(client, services, kind):
+    lookups = services.lookups()
+    lookups.budget_s = 0.2
+    services.fixture.delay_s = 0.6
+    body = (
+        {"email": "known@fixture.example.org"}
+        if kind == "verify"
+        else {"person": {"full_name": "Jane Doe", "domain": "fixture.example.org"}}
+    )
+    started = time.monotonic()
+    first = (await client.post(f"/api/v1/{kind}", json=body, headers=ALPHA)).json()["result"]
+    assert time.monotonic() - started < 0.6
+    assert (first["status"], first["sub_status"], first["final"]) == ("unknown", "timeout", False)
+    assert not first["billable"]
+    for _ in range(100):
+        current = (await client.get(f"/api/v1/lookups/{first['request_id']}", headers=ALPHA)).json()
+        if current["status"] == "done":
+            break
+        await asyncio.sleep(0.05)
+    assert current["result"]["status"] == "valid" and current["result"]["final"]
+    assert current["result"]["request_id"] == first["request_id"]
+    await asyncio.sleep(0.1)
+    usage = (await client.get("/api/v1/usage", headers=ALPHA)).json()["totals"]
+    assert usage["billable"] == 1
+    if kind == "verify":
+        # API-1: a cached answer is immediate and final, however slow the server is.
+        again = (await client.post("/api/v1/verify", json=body, headers=ALPHA)).json()["result"]
+        assert again["from_cache"] and again["final"]
+
+
+@pytest.mark.anyio
+async def test_pre_send_rechecks_old_verdicts_without_billing_twice(client, store):
+    body = {"email": "known@fixture.example.org"}
+    await client.post("/api/v1/verify", json=body, headers=ALPHA)
+    with store.connect() as connection:
+        connection.execute(
+            "UPDATE verifier_results SET result = jsonb_set(result, '{verified_at}',"
+            " to_jsonb((now() - interval '10 days')::text)) WHERE tenant = 'svc-alpha'"
+        )
+    cached = (await client.post("/api/v1/verify", json=body, headers=ALPHA)).json()["result"]
+    assert cached["from_cache"]
+    fresh = (
+        await client.post("/api/v1/verify", json={**body, "pre_send": True}, headers=ALPHA)
+    ).json()["result"]
+    assert not fresh["from_cache"] and fresh["status"] == "valid" and not fresh["billable"]
+    bad = await client.post("/api/v1/verify", json={**body, "max_age_days": -1}, headers=ALPHA)
+    assert bad.status_code == 422
+
+
+@pytest.mark.anyio
+async def test_suppressed_people_are_never_returned_or_exported(client, store, services):
+    content = b"name,domain\nJane Doe,fixture.example.org\nJohn Doe,people.example.org\n"
+    imported = (await client.post("/api/v1/imports", content=content, headers=ALPHA)).json()
+    job = (
+        await client.post(
+            "/api/v1/list-jobs",
+            json={"import_id": imported["import_id"], "job_type": "find"},
+            headers=ALPHA,
+        )
+    ).json()
+    drain(store, services)
+    # Another workspace reports the opt-out; it applies everywhere.
+    added = await client.post(
+        "/api/v1/suppressions",
+        json={"emails": ["Jane.Doe@fixture.example.org", "nope"], "reason": "opt_out"},
+        headers=BETA,
+    )
+    assert added.json() == {"added": 1, "already_present": 0, "invalid": 1}
+
+    path = f"/api/v1/list-jobs/{job['id']}"
+    rows = (await client.get(f"{path}/rows", headers=ALPHA)).text
+    everything = (await client.get(f"{path}/export", headers=ALPHA)).text
+    valid = await client.get(f"{path}/export", params={"status": "valid"}, headers=ALPHA)
+    for text in (rows, everything, valid.text):
+        assert "jane.doe@" not in text and "jdoe@people.example.org" in text
+    assert "do_not_mail" in everything and "Jane Doe" in everything  # source row is kept
+    assert "Jane Doe" not in valid.text
+
+    found = await client.post(
+        "/api/v1/find",
+        json={"person": {"full_name": "Jane Doe", "domain": "fixture.example.org"}},
+        headers=ALPHA,
+    )
+    assert found.json()["result"]["status"] == "do_not_mail"
+    assert "jane.doe" not in found.text
+    verified = await client.post(
+        "/api/v1/verify", json={"email": "jane.doe@fixture.example.org"}, headers=ALPHA
+    )
+    assert verified.json()["result"]["sub_status"] == "suppressed"
+
+
+@pytest.mark.anyio
+async def test_cancel_stops_a_job_that_waits_for_retries(client, store, services):
+    imported = (
+        await client.post(
+            "/api/v1/imports", content=b"greylist@fixture.example.org\n", headers=ALPHA
+        )
+    ).json()
+    job = (
+        await client.post(
+            "/api/v1/list-jobs",
+            json={"import_id": imported["import_id"], "job_type": "verify", "pre_send": True},
+            headers=ALPHA,
+        )
+    ).json()
+    assert job["options"] == {"max_age_days": 7}
+    drain(store, services)
+    path = f"/api/v1/list-jobs/{job['id']}"
+    assert (await client.get(path, headers=ALPHA)).json()["status"] == "retry_wait"
+    assert (await client.post(f"{path}/cancel", headers=ALPHA)).status_code == 204
+    assert (await client.get(path, headers=ALPHA)).json()["status"] == "cancelled"
+
+
+@pytest.mark.anyio
+async def test_lookups_are_kept_searched_exported_and_deleted(client):
+    for email in ("known@fixture.example.org", "missing@fixture.example.org", "bad"):
+        await client.post("/api/v1/verify", json={"email": email}, headers=ALPHA)
+    await client.post(
+        "/api/v1/find",
+        json={"person": {"full_name": "Jane Doe", "domain": "fixture.example.org"}},
+        headers=ALPHA,
+    )
+
+    async def listed(headers=ALPHA, **params):
+        response = await client.get("/api/v1/lookups", params=params, headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    page = await listed(kind="verify")
+    assert page["total"] == 3 and page["counts"] == {"valid": 1, "invalid": 2}
+    assert page["lookups"][0]["query"] == {"email": "bad"}
+    assert (await listed(kind="verify", status="valid"))["total"] == 1
+    assert (await listed(kind="verify", q="KNOWN@"))["total"] == 1
+    assert (await listed(kind="verify", q="%"))["total"] == 0  # matched literally
+    assert (await listed(kind="find", q="jane"))["lookups"][0]["result"]["status"] == "valid"
+    assert (await listed(BETA, kind="verify"))["total"] == 0
+
+    ids = [item["request_id"] for item in page["lookups"][:2]]
+    export = await client.get(
+        "/api/v1/lookups/export", params={"kind": "verify", "ids": ",".join(ids)}, headers=ALPHA
+    )
+    assert [row["email"] for row in csv.DictReader(io.StringIO(export.text))] == [
+        "bad",
+        "missing@fixture.example.org",
+    ]
+    removed = await client.post("/api/v1/lookups/delete", json={"ids": ids}, headers=BETA)
+    assert removed.json() == {"deleted": 0}
+    removed = await client.post("/api/v1/lookups/delete", json={"ids": ids}, headers=ALPHA)
+    assert removed.json() == {"deleted": 2}
+    assert (await listed(kind="verify"))["total"] == 1
+
+
+@pytest.mark.anyio
+async def test_job_rows_are_searched_renamed_and_resumed(client, store, services):
+    content = b"Email,City\nknown@fixture.example.org,Austin\nblocked@fixture.example.org,Boise\n"
+    imported = (await client.post("/api/v1/imports", content=content, headers=ALPHA)).json()
+    body = {"import_id": imported["import_id"], "job_type": "verify"}
+    job = (await client.post("/api/v1/list-jobs", json=body, headers=ALPHA)).json()
+    path = f"/api/v1/list-jobs/{job['id']}"
+
+    await client.post(f"{path}/cancel", headers=ALPHA)
+    assert (await client.post(f"{path}/resume", headers=BETA)).status_code == 404
+    assert (await client.post(f"{path}/resume", headers=ALPHA)).json()["status"] == "queued"
+    drain(store, services)
+    assert (await client.get(path, headers=ALPHA)).json()["status"] == "completed"
+
+    found = (await client.get(f"{path}/rows", params={"q": "boise"}, headers=ALPHA)).json()
+    assert found["total"] == 1 and found["rows"][0]["status"] == "unknown"
+    ranked = await client.get(f"{path}/rows", params={"sort": "confidence"}, headers=ALPHA)
+    assert [row["status"] for row in ranked.json()["rows"]] == ["valid", "unknown"]
+    export = await client.get(f"{path}/export", params={"rows": "1"}, headers=ALPHA)
+    assert [row["City"] for row in csv.DictReader(io.StringIO(export.text))] == ["Boise"]
+
+    renamed = await client.patch(path, json={"name": " Spring "}, headers=ALPHA)
+    assert renamed.json()["name"] == "Spring"
+    assert (await client.patch(path, json={"name": "x"}, headers=BETA)).status_code == 404
+
+    # The unknown row is checked again; the valid one is left alone.
+    before = len(services.fixture.rcpts)
+    assert (await client.post(f"{path}/resume", headers=ALPHA)).json()["status"] == "retry_wait"
+    drain(store, services)
+    assert "known@fixture.example.org" not in services.fixture.rcpts[before:]
+    assert "blocked@fixture.example.org" in services.fixture.rcpts[before:]
+    with store.connect() as connection:
+        connection.execute("DELETE FROM list_job_rows WHERE status = 'unknown'")
+    assert (await client.post(f"{path}/resume", headers=ALPHA)).status_code == 409

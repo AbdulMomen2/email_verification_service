@@ -244,4 +244,11 @@ CREATE TABLE IF NOT EXISTS list_job_rows (
     PRIMARY KEY (job_id, row_no)
 );
 CREATE INDEX IF NOT EXISTS list_job_rows_status ON list_job_rows (job_id, status);
+ALTER TABLE list_jobs ADD COLUMN IF NOT EXISTS options jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE list_job_rows ADD COLUMN IF NOT EXISTS attempts integer NOT NULL DEFAULT 1;
+ALTER TABLE list_job_rows ADD COLUMN IF NOT EXISTS first_checked_at timestamptz
+    NOT NULL DEFAULT now();
+ALTER TABLE list_job_rows ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+CREATE INDEX IF NOT EXISTS list_job_rows_retry ON list_job_rows (job_id, retry_at)
+    WHERE retry_at IS NOT NULL;
 """

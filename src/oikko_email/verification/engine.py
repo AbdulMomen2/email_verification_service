@@ -6,6 +6,7 @@ covers many recipients. Every step is recorded so users, the API and MCP clients
 can see why a verdict was reached.
 """
 
+import logging
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
@@ -21,6 +22,7 @@ from oikko_email.verification.domain_signals import assess_domain
 from oikko_email.verification.mailbox import MailboxEvidence
 from oikko_email.verification.pacing import CircuitOpen, Pacer
 from oikko_email.verification.providers import Kind, Provider, fingerprint, is_free_mail, is_role
+from oikko_email.verification.retry import first_delay_s
 from oikko_email.verification.routing import RoutingEvidence, RoutingLookup, make_lookup
 from oikko_email.verification.smtp_probe import DomainProbe, SmtpProber
 from oikko_email.verification.verdict import (
@@ -33,17 +35,9 @@ from oikko_email.verification.verdict import (
     decide_verdict,
 )
 
+logger = logging.getLogger(__name__)
 ROUTABLE = frozenset({"MX_PRESENT", "IMPLICIT_MX"})
 DAY = 86_400
-# Seconds until a retry may settle an UNKNOWN (spec 5.4); the list runner owns the
-# full schedule, this is the hint returned to API callers.
-RETRY_AFTER = {
-    MailboxEvidence.GREYLISTED: 600,
-    MailboxEvidence.TEMPORARY_FAILURE: 600,
-    MailboxEvidence.RATE_LIMITED: 900,
-    MailboxEvidence.TIMEOUT: 3600,
-    MailboxEvidence.QUOTA: 86_400,
-}
 REFUSALS = frozenset(
     {
         MailboxEvidence.POLICY_BLOCKED,
@@ -55,8 +49,10 @@ REFUSALS = frozenset(
 BILLABLE = frozenset({Status.VALID, Status.INVALID})
 
 
-def ttl_seconds(status: Status) -> int | None:
+def ttl_seconds(status: Status, sub_status: str = "") -> int | None:
     """Spec 5.14: how long a verdict is reused. UNKNOWN is never cached."""
+    if sub_status == "mailbox_full":
+        return first_delay_s(sub_status)  # expires before its one retry (spec 5.4)
     days = settings.get("cache_ttl_days", {}).get(status.value)
     return int(days * DAY) if days else None
 
@@ -173,6 +169,8 @@ class _Work:
     result: VerifierResult | None = None
     suppressed: bool = False
     untrusted: bool = False
+    greylister: bool = False  # the domain greylisted us before this check (RETRY-1)
+    recheck: bool = False  # a cached verdict existed but the caller wanted a fresh one
 
 
 @dataclass(frozen=True)
@@ -270,6 +268,10 @@ class Verifier:
                 list(pool.map(lambda pair: self._probe_domain(*pair), by_domain.items()))
         return [item.result or self._finish(item) for item in work]
 
+    def quick(self, raw: str, *, max_age_days: float | None = None) -> VerifierResult | None:
+        """The answer when it needs no network (cache, syntax, suppression), else None."""
+        return self._local(raw, max_age_days).result
+
     def domain_facts(self, domain: str) -> DomainFacts:
         """Routing, provider, gateway and catch-all state of a domain (spec DOM-7)."""
         steps: list[Step] = []
@@ -353,6 +355,7 @@ class Verifier:
                 result, steps=(Step("cache", Outcome.INFO, f"from {result.verified_at}"),)
             )
             return item
+        item.recheck = cached is not None
         signal = assess_domain(address)
         local = address.normalized.rsplit("@", 1)[0]
         item.signal_facts = {
@@ -431,7 +434,10 @@ class Verifier:
     def _probe_domain(self, domain: str, items: list[_Work]) -> None:
         routing = items[0].routing
         provider = items[0].provider
-        known = (self.cache.get_domain(domain) or {}).get("catch_all")
+        facts = self.cache.get_domain(domain) or {}
+        known = facts.get("catch_all")
+        for item in items:
+            item.greylister = bool(facts.get("greylists"))
         size = self.prober.max_rcpt
         for start in range(0, len(items), size):
             chunk = items[start : start + size]
@@ -480,6 +486,7 @@ class Verifier:
             provider.name,
             refused or (probe.error is not None and not probe.replies),
             rate_limited=rate_limited,
+            timed_out=MailboxEvidence.TIMEOUT in values and not probe.replies,
         )
         facts = dict(self.cache.get_domain(domain) or {})
         changed = False
@@ -528,8 +535,8 @@ class Verifier:
             )
         try:
             self.history(attempts)
-        except Exception:  # noqa: BLE001 - history must never break verification
-            pass
+        except Exception:  # history must never break verification
+            logger.exception("attempt_history_failed attempts=%d", len(attempts))
 
     def _finish(self, item: _Work) -> VerifierResult:
         address = item.address
@@ -579,9 +586,11 @@ class Verifier:
             reasons.append("random_address_rejected")
         if item.provider:
             reasons.append(f"provider:{item.provider.name}")
-        retry_after = RETRY_AFTER.get(item.mailbox) if verdict.status == Status.UNKNOWN else None
-        if verdict.status == Status.RISKY and item.mailbox == MailboxEvidence.QUOTA:
-            retry_after = RETRY_AFTER[MailboxEvidence.QUOTA]
+        retry_after = first_delay_s(verdict.sub_status, known_greylister=item.greylister)
+        if item.mailbox == MailboxEvidence.RATE_LIMITED:
+            retry_after = int(settings.get("pacing.rate_limit_backoff_min") * 60)
+        if item.greylister and verdict.sub_status == "greylisted":
+            reasons.append("domain_greylists")
         result = VerifierResult(
             email=item.raw,
             normalized=address.normalized,
@@ -606,11 +615,12 @@ class Verifier:
             smtp_reply=reply.reply if reply else None,
             retry_after_seconds=retry_after,
             final=retry_after is None or verdict.status != Status.UNKNOWN,
-            billable=verdict.status in BILLABLE,
+            # API-9: re-checking inside the cache TTL is not billed again.
+            billable=verdict.status in BILLABLE and not item.recheck,
             verified_at=self.now().isoformat(timespec="seconds"),
             steps=steps,
         )
-        ttl = ttl_seconds(result.status)
+        ttl = ttl_seconds(result.status, result.sub_status)
         if ttl and address.normalized and not item.suppressed:
             self.cache.put(address.normalized, result.to_dict(), ttl)
         return result

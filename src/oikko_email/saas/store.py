@@ -38,6 +38,7 @@ from oikko_email.saas.outcomes import (
     parse_events,
     summarize,
 )
+from oikko_email.saas.suppression_store import SuppressionStore
 from oikko_email.saas.vendors import MAPPING_VERSION, parse_vendor_csv
 from oikko_email.verification.address import inspect_address
 from oikko_email.verification.mailbox import MailboxEvidence
@@ -722,25 +723,24 @@ class AppStore:
     # ----- suppression --------------------------------------------------------
 
     def suppression(self, tenant: str, connection=None) -> Suppression | None:
-        """Current list: database entries merged with any operator file. Raises if unreadable."""
-        file_list = tenant_suppression(tenant)
+        """Current list: database entries, any operator file, and the list shared by
+        every workspace. Raises if unreadable."""
         if connection is None:
             with self.jobs.connect() as own:
-                rows = own.execute(
-                    "SELECT scope, value FROM app_suppressions WHERE tenant = %s", (tenant,)
-                ).fetchall()
-        else:
-            rows = connection.execute(
-                "SELECT scope, value FROM app_suppressions WHERE tenant = %s", (tenant,)
-            ).fetchall()
-        if not rows and file_list is None:
+                return self.suppression(tenant, own)
+        file_list = tenant_suppression(tenant)
+        rows = connection.execute(
+            "SELECT scope, value FROM app_suppressions WHERE tenant = %s", (tenant,)
+        ).fetchall()
+        shared = SuppressionStore(self.jobs).snapshot(connection)
+        if not rows and file_list is None and shared is None:
             return None
         emails = {row["value"] for row in rows if row["scope"] == "EMAIL"}
         domains = {row["value"] for row in rows if row["scope"] == "DOMAIN"}
         if file_list:
             emails |= file_list.emails
             domains |= file_list.domains
-        return Suppression(frozenset(emails), frozenset(domains))
+        return Suppression(frozenset(emails), frozenset(domains), shared)
 
     def list_suppressions(
         self, tenant: str, q: str = "", scope: str | None = None, page: int = 1, size: int = 50
@@ -1765,6 +1765,12 @@ class AppStore:
             [("EMAIL", email, kind.replace("_", " ")) for email, kind in sorted(suppress)],
             f"campaign:{campaign['name']}"[:120],
         )
+        # LAW-5: an opt-out or complaint removes the person for every workspace.
+        everywhere = {"unsubscribe": "opt_out", "complaint": "complaint"}
+        for kind, reason in everywhere.items():
+            emails = sorted(email for email, found in suppress if found == kind)
+            if emails:
+                SuppressionStore(self.jobs).add(emails, reason, "campaign")
         return {
             "rows": len(outcomes),
             "imported": counts["imported"],

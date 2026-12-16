@@ -1,4 +1,4 @@
-import { StrictMode, useCallback, useEffect, useState } from "react";
+import { Component, StrictMode, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./lib/api.js";
 import { useRoute } from "./lib/router.js";
@@ -8,9 +8,7 @@ import Campaigns from "./pages/Campaigns.jsx";
 import Evidence from "./pages/Evidence.jsx";
 import Find from "./pages/Find.jsx";
 import Health from "./pages/Health.jsx";
-import Job from "./pages/Job.jsx";
 import Jobs from "./pages/Jobs.jsx";
-import Verify from "./pages/Verify.jsx";
 import ListDetail from "./pages/ListDetail.jsx";
 import Lists from "./pages/Lists.jsx";
 import Overview from "./pages/Overview.jsx";
@@ -18,80 +16,112 @@ import RunDetail from "./pages/RunDetail.jsx";
 import Runs from "./pages/Runs.jsx";
 import Settings from "./pages/Settings.jsx";
 import Suppression from "./pages/Suppression.jsx";
-import { Empty, LinkButton, Loading, ToastProvider } from "./ui/kit.jsx";
-import Shell from "./ui/Shell.jsx";
+import Usage from "./pages/Usage.jsx";
+import Verify from "./pages/Verify.jsx";
+import { Button, Empty, LinkButton, Loading, ToastProvider } from "./ui/kit.jsx";
+import Shell, { ScrollPage } from "./ui/Shell.jsx";
 import "./styles.css";
+
+const TITLES = {
+  find: "Find", verify: "Verify", jobs: "Lists", suppression: "Blocked", usage: "Usage", health: "System status", settings: "Settings",
+  overview: "Campaigns", lists: "Contact lists", runs: "Runs", evidence: "Evidence", campaigns: "Campaigns",
+};
 
 function readTheme() {
   try {
-    const saved = localStorage.getItem("oikko-theme");
-    if (saved) return saved === "dark";
+    return localStorage.getItem("oikko.theme") !== "light";
   } catch {
-    /* storage unavailable */
+    return true; // storage is blocked
   }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+}
+
+// A failure in one page must not take the navigation down with it.
+class PageBoundary extends Component {
+  state = { error: null };
+  static getDerivedStateFromError(error) { return { error }; }
+  componentDidUpdate(previous) {
+    if (previous.page !== this.props.page && this.state.error) this.setState({ error: null });
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return <Empty title="This page stopped working" action={<Button variant="primary" onClick={() => window.location.reload()}>Reload the page</Button>}>Your data is saved on the server. ({this.state.error.message})</Empty>;
+  }
 }
 
 function Page({ route, user, onUser, features }) {
   const { section, id, tab } = route;
-  if (section === "verify" || (section === "overview" && !features.campaigns)) return <Verify />;
-  if (section === "find") return <Find />;
-  if (section === "jobs") return id ? <Job id={id} /> : <Jobs />;
-  if (section === "health") return <Health />;
-  if (section === "settings") return <Settings user={user} onUser={onUser} />;
-  if (!features.campaigns) return <Empty title="Page not found" mood="hmm" action={<LinkButton href="#/verify" variant="primary">Verify emails</LinkButton>} />;
-  if (section === "overview") return <Overview user={user} />;
-  if (section === "lists") return id ? <ListDetail id={id} tab={tab || "contacts"} /> : <Lists />;
-  if (section === "runs") return id ? <RunDetail id={id} /> : <Runs />;
-  if (section === "evidence") return <Evidence />;
-  if (section === "suppression") return <Suppression />;
-  if (section === "campaigns") return id ? <CampaignDetail id={id} /> : <Campaigns />;
-  return <Empty title="Page not found" mood="hmm" action={<LinkButton href="#/overview" variant="primary">Go to overview</LinkButton>} />;
+  if (section === "find") return <Find route={route} />;
+  if (section === "verify") return <Verify route={route} />;
+  if (section === "jobs") return <Jobs route={route} />;
+  let page = null;
+  if (section === "suppression") page = <Suppression />;
+  if (section === "usage") page = <Usage route={route} />;
+  if (section === "health") page = <Health />;
+  if (section === "settings") page = <Settings user={user} onUser={onUser} features={features} />;
+  if (features.campaigns) {
+    if (section === "overview") page = <Overview user={user} />;
+    if (section === "lists") page = id ? <ListDetail id={id} tab={tab || "contacts"} /> : <Lists />;
+    if (section === "runs") page = id ? <RunDetail id={id} /> : <Runs />;
+    if (section === "evidence") page = <Evidence />;
+    if (section === "campaigns") page = id ? <CampaignDetail id={id} /> : <Campaigns />;
+  }
+  return <ScrollPage section={section}>{page || <Empty title="There is no page at this address" action={<LinkButton href="#/find">Go to Find</LinkButton>} />}</ScrollPage>;
 }
 
 function App() {
   const route = useRoute();
   const [user, setUser] = useState(undefined);
+  const [failed, setFailed] = useState(null);
+  const [expired, setExpired] = useState(false);
   const [dark, setDark] = useState(readTheme);
   const [features, setFeatures] = useState({ campaigns: false });
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    try { localStorage.setItem("oikko-theme", dark ? "dark" : "light"); } catch { /* ignore */ }
+    document.querySelector("meta[name=theme-color]")?.setAttribute("content", dark ? "#151518" : "#ffffff");
+    try { localStorage.setItem("oikko.theme", dark ? "dark" : "light"); } catch { /* storage is blocked */ }
   }, [dark]);
 
+  useEffect(() => { document.title = `${user ? TITLES[route.section] || "Not found" : "Sign in"} · Oikko`; }, [route.section, user]);
+
   const loadUser = useCallback(async () => {
+    setFailed(null);
     try {
-      setUser(await api("/me"));
-      setFeatures(await api("/features").catch(() => ({ campaigns: false })));
-    } catch {
-      setUser(null);
+      const me = await api("/me");
+      setFeatures(await api("/features"));
+      setUser(me);
+      setExpired(false);
+    } catch (error) {
+      // Only "not signed in" leads to the sign-in form; an outage says so.
+      if (error.status === 401) setUser(null);
+      else setFailed(error);
     }
   }, []);
 
   useEffect(() => {
     loadUser();
-    const signedOut = () => setUser(null);
+    const signedOut = () => { setExpired(true); setUser(null); };
     window.addEventListener("oikko:signed-out", signedOut);
     return () => window.removeEventListener("oikko:signed-out", signedOut);
   }, [loadUser]);
 
-  if (user === undefined) return <Loading label="Opening your workspace…" />;
-  if (user === null) return <Auth onSignedIn={loadUser} />;
+  if (user === undefined) {
+    return failed
+      ? <div className="flex h-dvh items-center justify-center"><Empty title="Oikko isn’t responding" action={<Button variant="primary" onClick={loadUser}>Try again</Button>}>{failed.message}</Empty></div>
+      : <div className="flex h-dvh items-center justify-center"><Loading label="Opening your workspace…" /></div>;
+  }
+  if (user === null) return <Auth onSignedIn={loadUser} expired={expired} failed={failed} />;
   async function logout() {
     await api("/auth/logout", { method: "POST" });
+    setExpired(false);
     setUser(null);
-    window.location.hash = "#/verify";
+    window.location.hash = "#/find";
   }
   return (
     <Shell user={user} features={features} section={route.section} dark={dark} onTheme={() => setDark(value => !value)} onLogout={logout}>
-      <Page route={route} user={user} onUser={loadUser} features={features} />
+      <PageBoundary page={`${route.section}/${route.id}`}><Page route={route} user={user} onUser={loadUser} features={features} /></PageBoundary>
     </Shell>
   );
 }
 
-createRoot(document.getElementById("root")).render(
-  <StrictMode>
-    <ToastProvider><App /></ToastProvider>
-  </StrictMode>,
-);
+createRoot(document.getElementById("root")).render(<StrictMode><ToastProvider><App /></ToastProvider></StrictMode>);

@@ -1,89 +1,78 @@
-import { useState } from "react";
+import { Upload } from "lucide-react";
+import { useRef, useState } from "react";
 import { api } from "../lib/api.js";
-import { statusMeta, subStatus } from "../lib/verdict.js";
-import { Button, Card, ErrorNote, Field, Input, KeyValue, PageHeader, useLoad } from "../ui/kit.jsx";
-import { CandidateTable, Confidence, ProbeBanner, StatusBadge, StepTimeline } from "../ui/evidence.jsx";
+import { COMPANY_FIELD, parseCompany } from "../lib/input.js";
+import { setQuery } from "../lib/router.js";
+import { Button, ErrorNote, Field, Input, LinkButton, useToast } from "../ui/kit.jsx";
+import Lookups from "../ui/Lookups.jsx";
+import { SplitPage } from "../ui/Shell.jsx";
 
-const EMPTY = { full_name: "", domain: "", website: "", company: "", email: "" };
-
-export default function Find() {
-  const health = useLoad(() => api("/svc/probe/health"), []);
-  const [person, setPerson] = useState(EMPTY);
-  const [busy, setBusy] = useState(false);
+export default function Find({ route }) {
+  const toast = useToast();
+  const [form, setForm] = useState({ name: "", company: "" });
+  const [errors, setErrors] = useState({});
   const [error, setError] = useState(null);
-  const [result, setResult] = useState(null);
-  const set = key => event => setPerson(current => ({ ...current, [key]: event.target.value }));
-  const ready = person.full_name.trim().split(/\s+/).length >= 2
-    && (person.domain || person.website || person.email || person.company);
+  const [running, setRunning] = useState([]);
+  const [refresh, setRefresh] = useState(0);
+  const nameInput = useRef(null);
+  const companyInput = useRef(null);
+  const company = parseCompany(form.company);
+  const change = key => event => { setForm({ ...form, [key]: event.target.value }); setErrors({ ...errors, [key]: undefined }); };
 
-  async function run(event) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
+  async function search(person) {
+    const label = `Searching for ${person.full_name || [person.first_name, person.last_name].filter(Boolean).join(" ")}…`;
+    setRunning(list => [...list, label]);
     try {
-      setResult((await api("/svc/find", { method: "POST", body: { person } })).result);
-    } catch (failure) {
-      setError(failure);
+      const { result } = await api("/svc/find", { method: "POST", body: { person } });
+      setQuery({ status: "", q: "", page: "", open: result.request_id });
     } finally {
-      setBusy(false);
+      setRunning(list => list.filter(item => item !== label));
+      setRefresh(value => value + 1);
     }
   }
 
+  async function submit(event) {
+    event.preventDefault();
+    const found = {};
+    if (!form.name.trim()) found.name = "Enter the person’s name";
+    if (!company) found.company = "Enter the company’s domain, website or name";
+    setErrors(found);
+    if (found.name) return nameInput.current?.focus();
+    if (found.company) return companyInput.current?.focus();
+    setError(null);
+    try {
+      await search({ full_name: form.name.trim(), [company.field]: company.value });
+      // The company stays: the next search is often a colleague.
+      setForm(current => ({ ...current, name: current.name === form.name ? "" : current.name }));
+    } catch (failure) {
+      setError(failure);
+    }
+    return undefined;
+  }
+
   return (
-    <>
-      <PageHeader title="Find an email"
-        description="Give a person's name and their company. Oikko learns the company's address pattern, checks likely addresses with the mail server, and reports only what the server confirms as verified." />
-      <ProbeBanner health={health.data} />
-      <Card>
-        <form onSubmit={run} className="grid gap-4 sm:grid-cols-2">
-          <Field label="Person's full name" hint="First and last name, e.g. Jane Doe">
-            <Input value={person.full_name} onChange={set("full_name")} placeholder="Jane Doe" required />
-          </Field>
-          <Field label="Company domain" hint="Best: the domain their email uses">
-            <Input value={person.domain} onChange={set("domain")} placeholder="acme.com" />
-          </Field>
-          <Field label="…or company website">
-            <Input value={person.website} onChange={set("website")} placeholder="https://www.acme.com" />
-          </Field>
-          <Field label="…or any work email at the company">
-            <Input value={person.email} onChange={set("email")} placeholder="info@acme.com" />
-          </Field>
-          <Field label="…or company name" hint="The domain is guessed and confirmed; lower coverage">
-            <Input value={person.company} onChange={set("company")} placeholder="Acme Logistics LLC" />
-          </Field>
-          <div className="flex items-end">
-            <Button type="submit" variant="primary" busy={busy} disabled={!ready}>{busy ? "Searching…" : "Find email"}</Button>
-          </div>
-        </form>
-      </Card>
-      <div className="mt-4"><ErrorNote error={error} /></div>
-      {result && (
-        <div className="mt-4 grid gap-4 lg:grid-cols-5">
-          <Card className="lg:col-span-2" title="Result" subtitle={subStatus(result.sub_status) + (statusMeta(result.status).help ? " — " + statusMeta(result.status).help : "")}
-            actions={<StatusBadge status={result.status} />}>
-            <p className="break-all font-mono text-lg text-slate-900 dark:text-white">{result.email || "—"}</p>
-            <div className="mt-4">
-              <KeyValue items={[
-                ["Confidence", <Confidence key="c" value={result.confidence} />],
-                ["Pattern", result.pattern],
-                ["Evidence", result.source?.replaceAll("_", " ")],
-                ["Mail domain", result.mail_domain],
-                ["Provider", result.provider_class?.replaceAll("_", " ")],
-                ["Reasons", result.reasons?.join(", ")],
-                ["Verifier", result.verification && <StatusBadge key="v" status={result.verification.status} />],
-              ]} />
-            </div>
-          </Card>
-          <Card className="lg:col-span-3" title="How it was found">
-            <StepTimeline steps={result.steps} />
-          </Card>
-          {result.candidates?.length > 0 && (
-            <Card className="lg:col-span-5" title="Candidates checked" subtitle="Checked in rank order; the search stops at the first confirmed mailbox.">
-              <CandidateTable candidates={result.candidates} />
-            </Card>
-          )}
+    <SplitPage panelLabel="Find an email" panel={(
+      <form onSubmit={submit} noValidate className="space-y-4 p-4">
+        <div className="flex h-8 items-center justify-between gap-2">
+          <h1 className="text-base font-semibold">Find an email</h1>
+          <LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>
         </div>
-      )}
-    </>
+        <Field label="Full name" error={errors.name}>
+          {id => <Input id={id} ref={nameInput} name="person" autoComplete="off" maxLength={200} aria-invalid={Boolean(errors.name)} value={form.name} onChange={change("name")} placeholder="Jane Doe…" />}
+        </Field>
+        <Field label="Company" error={errors.company}
+          hint={!company ? "Domain, website, a work email there, or the name" : company.field === "company" ? "Company name. A domain gives better results." : `${COMPANY_FIELD[company.field]}`}>
+          {id => <Input id={id} ref={companyInput} name="company" autoComplete="off" spellCheck={false} maxLength={320} aria-invalid={Boolean(errors.company)} value={form.company} onChange={change("company")} placeholder="acme.com…" />}
+        </Field>
+        <ErrorNote error={error} />
+        <Button type="submit" variant="primary" className="w-full" busy={running.length > 0}>Find email</Button>
+      </form>
+    )}>
+      <Lookups kind="find" route={route} running={running} refresh={refresh}
+        onCheck={async item => {
+          const { full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email } = item.query;
+          try { await search({ full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email }); } catch (failure) { toast.error(failure.message); }
+        }} />
+    </SplitPage>
   );
 }

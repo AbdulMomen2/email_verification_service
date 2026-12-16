@@ -191,7 +191,8 @@ def decide_verdict(facts: Facts) -> Verdict:
         return Verdict(Status.INVALID, "mailbox_not_found", 0, ("smtp_mailbox_not_found",))
     if mailbox == MailboxEvidence.DISABLED:
         return Verdict(Status.INVALID, "mailbox_disabled", 0, ("smtp_mailbox_disabled",))
-    if facts.catch_all.bounced and mailbox != MailboxEvidence.ACCEPTED:
+    if facts.catch_all.bounced:
+        # R9: a real bounce outweighs RCPT acceptance (some servers reject after DATA).
         return Verdict(Status.INVALID, "mailbox_not_found", 5, ("hard_bounce_history",))
     if facts.disposable:
         return Verdict(Status.RISKY, "disposable", 20, ("disposable_domain",))

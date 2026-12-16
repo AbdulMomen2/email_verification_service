@@ -32,6 +32,22 @@ The tables below are the baseline as first measured. These items have since chan
 | R10 / API-7 billable flag | 🟡 | `billable` on every result; usage meter counts it; dedupe/idempotency in Stage 4 |
 | NAME-10 single names in ingest | 🟡 | Column detection accepts a first name alone; parsing in Stage 3 |
 
+## Stage 2 (December 16, 2026)
+
+These rows replace the state shown in the other tables of this report.
+
+| ID | Now | Where |
+|---|---|---|
+| R9 / CHK-5 / DATA-1 / LAW-5 suppression | ✅ | `saas/suppression_store.py`: shared salted hashes plus the workspace's own list; enforced in the verifier, finder, job rows, exports and campaign releases. Hard bounces are per workspace (`invalid`), so one customer's upload cannot block an address for everyone; platform-confirmed bounces follow with FB-2. |
+| TRAP-5 | ✅ | Reason `spam_trap` on `POST /suppressions` |
+| SMTP-6 / RETRY-2 attempt history | ✅ | `verification_attempts`, monthly partitions; `POST /verify/history` |
+| 5.4 retry policy | ✅ | `verification/retry.py`, per-row schedule in `pipeline/runner.py` |
+| RETRY-1 known greylisters | ✅ | `engine._Work.greylister` (first retry after 5 instead of 10 minutes) |
+| PROV-2 canaries | ✅ code, operator input needed | `verification/canary.py`, `pipeline/maintenance.py`; addresses go in `OIKKO_CONFIG` |
+| API-2 / PACE-5 time budget | 🟡 | `pipeline/lookups.py`, `GET /lookups/{id}`. The `result.finalised` webhook comes with API-6. |
+| CACHE-2 pre-send check | ✅ | `pre_send` / `max_age_days` on `/verify` and `/list-jobs`, MCP and the web app |
+| API-9 billing of re-checks | 🟡 | Re-checks inside the TTL and repeated retries are free; duplicates inside a job still count |
+
 ## Decisions recorded (December 16, 2026)
 
 | Spec item | Decision |

@@ -1,76 +1,99 @@
-import { useState } from "react";
+import { Upload } from "lucide-react";
+import { useRef, useState } from "react";
 import { api } from "../lib/api.js";
-import { Button, Card, ErrorNote, Field, PageHeader, Textarea, useLoad } from "../ui/kit.jsx";
-import { Confidence, ProbeBanner, StatusBadge, StepTimeline, VerifyFacts } from "../ui/evidence.jsx";
+import { number } from "../lib/format.js";
+import { handOff } from "../lib/handoff.js";
+import { parseEmails } from "../lib/input.js";
+import { go, setQuery } from "../lib/router.js";
+import { Button, ErrorNote, Field, LinkButton, Textarea, useToast } from "../ui/kit.jsx";
+import Lookups from "../ui/Lookups.jsx";
+import { SplitPage } from "../ui/Shell.jsx";
 
-const MAX = 100;
+const MAX = 100; // per request; more than this becomes a list
 
-export function parseEmails(text) {
-  return [...new Set(text.split(/[\s,;]+/).map(value => value.trim()).filter(Boolean))];
-}
-
-export default function Verify() {
-  const health = useLoad(() => api("/svc/probe/health"), []);
+export default function Verify({ route }) {
+  const toast = useToast();
   const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [preSend, setPreSend] = useState(false);
+  const [problem, setProblem] = useState("");
   const [error, setError] = useState(null);
-  const [results, setResults] = useState([]);
-  const [open, setOpen] = useState(null);
-  const emails = parseEmails(text);
+  const [running, setRunning] = useState([]);
+  const [refresh, setRefresh] = useState(0);
+  const input = useRef(null);
+  const { emails, duplicates, ignored } = parseEmails(text);
+  const asList = emails.length > MAX;
 
-  async function run() {
-    setBusy(true);
-    setError(null);
+  async function check(targets, options) {
+    const label = targets.length === 1 ? `Checking ${targets[0]}…` : `Checking ${number(targets.length)} emails…`;
+    setRunning(list => [...list, label]);
     try {
-      const body = await api("/svc/verify", { method: "POST", body: { emails: emails.slice(0, MAX) } });
-      setResults(body.results);
-      setOpen(body.results.length === 1 ? 0 : null);
-    } catch (failure) {
-      setError(failure);
+      const body = await api("/svc/verify", { method: "POST", body: { ...(targets.length === 1 ? { email: targets[0] } : { emails: targets }), ...options } });
+      setQuery({ status: "", q: "", page: "", open: body.result ? body.result.request_id : "" });
+      if (body.results) toast.success(`${number(body.results.length)} emails checked, ${number(body.results.filter(result => result.status === "valid").length)} valid`);
+      return true;
     } finally {
-      setBusy(false);
+      setRunning(list => list.filter(item => item !== label));
+      setRefresh(value => value + 1);
     }
   }
 
+  async function submit(event) {
+    event.preventDefault();
+    if (!emails.length) {
+      setProblem(text.trim() ? "None of this looks like an email address" : "Enter at least one email address");
+      input.current?.focus();
+      return;
+    }
+    if (asList) {
+      handOff({ text: emails.join("\n"), name: "Pasted emails" });
+      go("#/jobs/new");
+      return;
+    }
+    setError(null);
+    try {
+      await check(emails, { pre_send: preSend });
+      setText(current => (current === text ? "" : current)); // keep anything typed meanwhile
+    } catch (failure) {
+      setError(failure);
+    }
+  }
+
+  const summary = [
+    `${number(emails.length)} ${emails.length === 1 ? "address" : "addresses"}`,
+    duplicates > 0 && `${number(duplicates)} repeated`,
+    ignored > 0 && `${number(ignored)} without @ skipped`,
+  ].filter(Boolean).join(", ");
+
   return (
-    <>
-      <PageHeader title="Verify emails"
-        description="Checks syntax, domain, DNS, the mail provider and the mailbox itself over SMTP, without sending a message. For files, use Lists & jobs." />
-      <ProbeBanner health={health.data} />
-      <Card>
-        <Field label="Email addresses" hint={`One or more, separated by lines, commas or spaces. Up to ${MAX} at a time.`}>
-          <Textarea rows={4} value={text} onChange={event => setText(event.target.value)} placeholder="jane.doe@acme.com" />
-        </Field>
-        <div className="mt-3 flex items-center gap-3">
-          <Button variant="primary" busy={busy} disabled={!emails.length} onClick={run}>
-            {busy ? "Verifying…" : `Verify ${emails.length || ""}`.trim()}
-          </Button>
-          {emails.length > MAX && <span className="text-xs text-amber-600">Only the first {MAX} are checked.</span>}
+    <SplitPage panelLabel="Verify emails" panel={(
+      <form onSubmit={submit} noValidate className="space-y-4 p-4">
+        <div className="flex h-8 items-center justify-between gap-2">
+          <h1 className="text-base font-semibold">Verify emails</h1>
+          <LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>
         </div>
-      </Card>
-      <div className="mt-4"><ErrorNote error={error} /></div>
-      {results.length > 0 && (
-        <Card className="mt-4" padded={false} title="Results" subtitle="Select a result to see every check behind it.">
-          <ul className="divide-y divide-slate-100 dark:divide-slate-800">
-            {results.map((result, index) => (
-              <li key={`${result.email}-${index}`}>
-                <button type="button" onClick={() => setOpen(open === index ? null : index)}
-                  className="flex w-full flex-wrap items-center gap-3 px-5 py-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                  <span className="min-w-0 flex-1 truncate font-mono text-sm">{result.email}</span>
-                  <Confidence value={result.confidence} />
-                  <StatusBadge status={result.status} />
-                </button>
-                {open === index && (
-                  <div className="space-y-4 bg-slate-50/60 px-5 py-4 dark:bg-slate-950/30">
-                    <VerifyFacts result={result} />
-                    <StepTimeline steps={result.steps} />
-                  </div>
-                )}
-              </li>
-            ))}
-          </ul>
-        </Card>
-      )}
-    </>
+        <Field label="Email addresses" hint={text.trim() ? summary : "One per line, or separated by commas"} error={problem}>
+          {id => <Textarea id={id} ref={input} name="emails" rows={7} autoComplete="off" spellCheck={false} aria-invalid={Boolean(problem)} value={text}
+            onChange={event => { setText(event.target.value); setProblem(""); }}
+            onKeyDown={event => { if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) event.currentTarget.form.requestSubmit(); }}
+            placeholder="jane.doe@acme.com…" />}
+        </Field>
+        {!asList && (
+          <label className="flex cursor-pointer items-start gap-2.5 text-[13px]">
+            <input type="checkbox" className="mt-0.5 size-4 accent-brand-600" checked={preSend} onChange={event => setPreSend(event.target.checked)} />
+            <span>Recheck saved answers<span className="block text-muted">Asks the mail server again if the answer is over 7 days old.</span></span>
+          </label>
+        )}
+        {asList && <p className="text-[13px] text-muted">Over {MAX} addresses are checked as a list, which runs in the background.</p>}
+        <ErrorNote error={error} />
+        <Button type="submit" variant="primary" className="w-full" busy={running.length > 0}>
+          {asList ? `Create list of ${number(emails.length)}` : emails.length > 1 ? `Verify ${number(emails.length)} emails` : "Verify email"}
+        </Button>
+      </form>
+    )}>
+      <Lookups kind="verify" route={route} running={running} refresh={refresh}
+        onCheck={async (item, changes) => {
+          try { await check([changes?.email || item.query?.email || item.result.email], { max_age_days: 0 }); } catch (failure) { toast.error(failure.message); }
+        }} />
+    </SplitPage>
   );
 }

@@ -1,6 +1,6 @@
-import { JellyBlobMascot } from "feral-blob";
+import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, X } from "lucide-react";
+import { createPortal } from "react-dom";
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
-import { TextMorph } from "torph/react";
 import { number } from "../lib/format.js";
 
 export const cx = (...parts) => parts.filter(Boolean).join(" ");
@@ -17,7 +17,7 @@ const TONES = {
 export function Badge({ tone = "slate", children, title, className }) {
   return (
     <span title={title} className={cx(
-      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ring-1 ring-inset whitespace-nowrap",
+      "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset whitespace-nowrap",
       TONES[tone] || TONES.slate, className)}>
       {children}
     </span>
@@ -25,35 +25,51 @@ export function Badge({ tone = "slate", children, title, className }) {
 }
 
 const BUTTONS = {
-  primary: "bg-brand-600 text-white shadow-sm hover:bg-brand-700 disabled:bg-brand-300 dark:disabled:bg-brand-900",
-  secondary: "bg-white text-slate-800 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700 dark:hover:bg-slate-800",
-  ghost: "text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white",
-  danger: "bg-rose-600 text-white shadow-sm hover:bg-rose-700 disabled:bg-rose-300",
+  primary: "bg-brand-600 text-white hover:bg-brand-700",
+  secondary: "border border-line bg-canvas text-ink hover:bg-raised dark:bg-panel dark:hover:bg-raised",
+  ghost: "text-muted hover:bg-raised hover:text-ink",
+  danger: "bg-rose-600 text-white hover:bg-rose-700",
 };
+const buttonClass = (variant, size, className) => cx(
+  "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50",
+  size === "sm" ? "h-8 px-2.5 text-[13px]" : "h-9 px-3.5 text-sm", BUTTONS[variant], className);
 
-export function Button({ variant = "secondary", size = "md", busy, className, children, ...props }) {
+export function Button({ variant = "secondary", size = "md", busy, icon: Icon, className, children, ...props }) {
   return (
-    <button
-      type="button"
-      {...props}
-      disabled={busy || props.disabled}
-      className={cx(
-        "inline-flex items-center justify-center gap-2 rounded-lg font-medium transition disabled:cursor-not-allowed disabled:opacity-70",
-        size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-sm",
-        BUTTONS[variant], className)}
-    >
-      {busy && <Spinner className="size-4" />}
+    <button type="button" {...props} disabled={busy || props.disabled} aria-busy={busy || undefined} className={buttonClass(variant, size, className)}>
+      {busy ? <Spinner className="size-4" /> : Icon && <Icon className="size-4" aria-hidden="true" />}
       {children}
     </button>
   );
 }
 
-export function LinkButton({ href, variant = "secondary", className, children }) {
+export function IconButton({ label, icon: Icon, className, ...props }) {
   return (
-    <a href={href} className={cx(
-      "inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition",
-      BUTTONS[variant], className)}>{children}</a>
+    <button type="button" aria-label={label} title={label} {...props}
+      className={cx("inline-flex size-8 shrink-0 items-center justify-center rounded-lg text-muted transition-colors hover:bg-raised hover:text-ink disabled:opacity-50", className)}>
+      <Icon className="size-4" aria-hidden="true" />
+    </button>
   );
+}
+
+export function CopyButton({ value, label = "Copy" }) {
+  const [done, setDone] = useState(false);
+  const toast = useToast();
+  async function copy(event) {
+    event.stopPropagation();
+    try {
+      await navigator.clipboard.writeText(value);
+      setDone(true);
+      setTimeout(() => setDone(false), 1500);
+    } catch {
+      toast.error("The browser blocked copying. Select the text and copy it yourself.");
+    }
+  }
+  return <IconButton label={done ? "Copied" : label} icon={done ? Check : Copy} onClick={copy} />;
+}
+
+export function LinkButton({ href, variant = "secondary", size = "md", icon: Icon, className, children }) {
+  return <a href={href} className={buttonClass(variant, size, className)}>{Icon && <Icon className="size-4" aria-hidden="true" />}{children}</a>;
 }
 
 export function Spinner({ className = "size-5" }) {
@@ -65,34 +81,34 @@ export function Spinner({ className = "size-5" }) {
   );
 }
 
-const inputClass = "block rounded-lg border-0 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm ring-1 ring-inset ring-slate-300 placeholder:text-slate-400 focus:ring-2 focus:ring-brand-500 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-700";
+const inputClass = "block rounded-lg border border-line bg-canvas px-3 text-sm text-ink placeholder:text-muted/70 aria-invalid:border-rose-500 disabled:opacity-60 dark:bg-panel";
 
 export function Field({ label, hint, error, children, className }) {
   const id = useId();
   const child = typeof children === "function" ? children(id) : children;
   return (
     <div className={cx("space-y-1.5", className)}>
-      {label && <label htmlFor={id} className="block text-sm font-medium text-slate-700 dark:text-slate-200">{label}</label>}
+      {label && <label htmlFor={id} className="block text-[13px] font-medium text-ink">{label}</label>}
       {child}
       {hint && !error && <p className="text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
-      {error && <p className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
+      {error && <p role="alert" className="text-xs text-rose-600 dark:text-rose-400">{error}</p>}
     </div>
   );
 }
 
 // Full width by default; pass a width class (w-auto, w-40, max-w-xs…) to override.
 const width = className => (/(^|\s)w-/.test(className || "") ? "" : "w-full");
-export const Input = ({ className, ...props }) => <input {...props} className={cx(inputClass, width(className), className)} />;
-export const Textarea = ({ className, ...props }) => <textarea rows={3} {...props} className={cx(inputClass, width(className), className)} />;
+export const Input = ({ className, ...props }) => <input {...props} className={cx(inputClass, "h-9", width(className), className)} />;
+export const Textarea = ({ className, ...props }) => <textarea rows={3} {...props} className={cx(inputClass, "py-2", width(className), className)} />;
 export function Select({ className, children, ...props }) {
-  return <select {...props} className={cx(inputClass, "pr-8", width(className), className)}>{children}</select>;
+  return <select {...props} className={cx(inputClass, "h-9 pr-8", width(className), className)}>{children}</select>;
 }
 
 export function Card({ title, subtitle, actions, children, className, padded = true }) {
   return (
-    <section className={cx("min-w-0 rounded-2xl bg-white shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800", className)}>
+    <section className={cx("min-w-0 rounded-xl border border-line bg-canvas dark:bg-panel", className)}>
       {(title || actions) && (
-        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-5 py-4 dark:border-slate-800">
+        <header className="flex flex-wrap items-start justify-between gap-3 border-b border-line px-5 py-3.5">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">{title}</h2>
             {subtitle && <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{subtitle}</p>}
@@ -110,7 +126,7 @@ export function PageHeader({ title, description, actions, back }) {
     <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
       <div className="min-w-0">
         {back && <a href={back.href} className="mb-1 inline-block text-xs font-medium text-brand-600 hover:underline dark:text-brand-300">← {back.label}</a>}
-        <h1 className="truncate font-display text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">{title}</h1>
+        <h1 className="truncate text-xl font-semibold text-ink">{title}</h1>
         {description && <p className="mt-1 max-w-2xl text-sm text-slate-500 dark:text-slate-400">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
@@ -118,22 +134,21 @@ export function PageHeader({ title, description, actions, back }) {
   );
 }
 
-// Animated counter using Torph text morphing.
 export function Stat({ label, value, hint, tone, href }) {
   const body = (
     <>
-      <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-slate-400">{label}</p>
-      <TextMorph as="p" className={cx("mt-1 text-2xl font-semibold tabular-nums",
+      <p className="text-[13px] text-muted">{label}</p>
+      <p className={cx("mt-1 text-2xl font-semibold tabular-nums",
         tone === "green" && "text-emerald-600 dark:text-emerald-400",
         tone === "amber" && "text-amber-600 dark:text-amber-400",
         tone === "red" && "text-rose-600 dark:text-rose-400")}>
         {typeof value === "number" ? number(value) : String(value ?? "—")}
-      </TextMorph>
-      {hint && <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{hint}</p>}
+      </p>
+      {hint && <p className="mt-1 text-xs text-muted">{hint}</p>}
     </>
   );
-  const className = "block rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-800";
-  return href ? <a href={href} className={cx(className, "transition hover:ring-brand-300")}>{body}</a> : <div className={className}>{body}</div>;
+  const className = "block rounded-xl border border-line bg-canvas p-4 dark:bg-panel";
+  return href ? <a href={href} className={cx(className, "transition-colors hover:bg-raised")}>{body}</a> : <div className={className}>{body}</div>;
 }
 
 export function Progress({ value, max, tone = "brand" }) {
@@ -141,33 +156,32 @@ export function Progress({ value, max, tone = "brand" }) {
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800" role="progressbar"
       aria-valuenow={value} aria-valuemin={0} aria-valuemax={max}>
-      <div className={cx("h-full rounded-full transition-all",
+      <div className={cx("h-full rounded-full transition-[width]",
         tone === "brand" ? "bg-brand-500" : tone === "green" ? "bg-emerald-500" : tone === "amber" ? "bg-amber-500" : "bg-rose-500")}
         style={{ width: `${width}%` }} />
     </div>
   );
 }
 
-export function Empty({ title, children, action, mood = "curious" }) {
+export function Empty({ title, children, action }) {
   return (
-    <div className="flex flex-col items-center px-6 py-12 text-center">
-      <div className="size-28"><JellyBlobMascot mood={mood} eyeStyle="v2" /></div>
-      <h3 className="mt-2 text-base font-semibold text-slate-900 dark:text-white">{title}</h3>
-      {children && <p className="mt-1 max-w-md text-sm text-slate-500 dark:text-slate-400">{children}</p>}
+    <div className="flex flex-col items-center px-6 py-14 text-center">
+      <h3 className="text-sm font-semibold text-ink">{title}</h3>
+      {children && <p className="mt-1 max-w-md text-sm text-pretty text-muted">{children}</p>}
       {action && <div className="mt-4">{action}</div>}
     </div>
   );
 }
 
 export function Loading({ label = "Loading…" }) {
-  return <div className="flex items-center gap-2 px-5 py-10 text-sm text-slate-500"><Spinner />{label}</div>;
+  return <div className="flex items-center gap-2 px-5 py-10 text-sm text-muted" role="status"><Spinner />{label}</div>;
 }
 
 export function ErrorNote({ error, onRetry }) {
   if (!error) return null;
   return (
     <div role="alert" className="flex items-center justify-between gap-3 rounded-xl bg-rose-50 px-4 py-3 text-sm text-rose-800 ring-1 ring-rose-200 dark:bg-rose-500/10 dark:text-rose-200 dark:ring-rose-500/30">
-      <span>{error.message || String(error)}</span>
+      <span className="flex min-w-0 items-start gap-2"><CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{error.message || String(error)}</span>
       {onRetry && <Button size="sm" onClick={onRetry}>Try again</Button>}
     </div>
   );
@@ -198,7 +212,7 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
   }, [open]);
   return (
     <dialog ref={ref} onClose={onClose} onCancel={event => { event.preventDefault(); onClose(); }}
-      className={cx("m-auto w-[calc(100%-2rem)] rounded-2xl bg-white p-0 text-slate-900 shadow-2xl ring-1 ring-slate-200 dark:bg-slate-900 dark:text-slate-100 dark:ring-slate-800",
+      className={cx("m-auto w-[calc(100%-2rem)] rounded-xl border border-line bg-canvas p-0 text-ink shadow-2xl dark:bg-panel",
         wide ? "max-w-3xl" : "max-w-lg")}>
       {open && (
         <div>
@@ -207,38 +221,37 @@ export function Dialog({ open, onClose, title, description, children, footer, wi
               <h2 className="text-base font-semibold">{title}</h2>
               {description && <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">{description}</p>}
             </div>
-            <button type="button" onClick={onClose} aria-label="Close" className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800">✕</button>
+            <IconButton label="Close" icon={X} onClick={onClose} />
           </div>
-          <div className="max-h-[70vh] overflow-y-auto px-6 py-5">{children}</div>
-          {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 bg-slate-50 px-6 py-3 dark:border-slate-800 dark:bg-slate-950/40">{footer}</div>}
+          <div className="max-h-[70vh] overflow-y-auto overscroll-contain px-6 py-5">{children}</div>
+          {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 px-6 py-3 dark:border-slate-800">{footer}</div>}
         </div>
       )}
     </dialog>
   );
 }
 
-// Confirmation for destructive actions; the blob looks worried.
+// Confirmation for destructive actions. A failure stays in the dialog so it can be retried.
 export function Confirm({ open, title, children, confirmLabel = "Delete", onConfirm, onClose, danger = true }) {
   const [busy, setBusy] = useState(false);
-  const toast = useToast();
+  const [error, setError] = useState(null);
+  useEffect(() => { if (open) setError(null); }, [open]);
   async function run() {
     setBusy(true);
+    setError(null);
     try {
       await onConfirm();
       onClose();
-    } catch (error) {
-      toast.error(error.message);
+    } catch (failure) {
+      setError(failure);
     } finally {
       setBusy(false);
     }
   }
   return (
     <Dialog open={open} onClose={onClose} title={title}
-      footer={<><Button onClick={onClose}>Keep it</Button><Button variant={danger ? "danger" : "primary"} busy={busy} onClick={run}>{confirmLabel}</Button></>}>
-      <div className="flex items-center gap-4">
-        <div className="size-20 shrink-0"><JellyBlobMascot mood={danger ? "sad" : "hmm"} eyeStyle="v2" /></div>
-        <div className="text-sm text-slate-600 dark:text-slate-300">{children}</div>
-      </div>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant={danger ? "danger" : "primary"} busy={busy} onClick={run}>{confirmLabel}</Button></>}>
+      <div className="space-y-3 text-sm text-muted">{children}<ErrorNote error={error} /></div>
     </Dialog>
   );
 }
@@ -248,7 +261,7 @@ export function Tabs({ tabs, active, hrefFor }) {
     <nav className="mb-5 flex gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800" aria-label="Sections">
       {tabs.map(([key, label, count]) => (
         <a key={key} href={hrefFor(key)} aria-current={active === key ? "page" : undefined}
-          className={cx("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition",
+          className={cx("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors",
             active === key ? "border-brand-600 text-brand-700 dark:text-brand-300" : "border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200")}>
           {label}{count !== undefined && <span className="ml-1.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{number(count)}</span>}
         </a>
@@ -260,7 +273,7 @@ export function Tabs({ tabs, active, hrefFor }) {
 export function Table({ columns, rows, rowKey, empty, onRowClick, selectable, selected, onSelect }) {
   const all = rows.length > 0 && rows.every(row => selected?.has(rowKey(row)));
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-200 text-sm dark:divide-slate-800">
         <thead className="bg-slate-50 dark:bg-slate-950/40">
           <tr>
@@ -272,7 +285,7 @@ export function Table({ columns, rows, rowKey, empty, onRowClick, selectable, se
               </th>
             )}
             {columns.map(column => (
-              <th key={column.key} scope="col" className={cx("whitespace-nowrap px-4 py-2.5 text-left text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400", column.className)}>
+              <th key={column.key} scope="col" className={cx("whitespace-nowrap px-4 py-2.5 text-left text-xs font-medium text-muted", column.className)}>
                 {column.label}
               </th>
             ))}
@@ -283,7 +296,7 @@ export function Table({ columns, rows, rowKey, empty, onRowClick, selectable, se
             const key = rowKey(row);
             return (
               <tr key={key} onClick={onRowClick ? () => onRowClick(row) : undefined}
-                className={cx(onRowClick && "cursor-pointer", "transition hover:bg-brand-50/40 dark:hover:bg-slate-800/60", selected?.has(key) && "bg-brand-50/60 dark:bg-brand-500/10")}>
+                className={cx(onRowClick && "cursor-pointer", "transition-colors hover:bg-brand-50/40 dark:hover:bg-slate-800/60", selected?.has(key) && "bg-brand-50/60 dark:bg-brand-500/10")}>
                 {selectable && (
                   <td className="px-4 py-2.5" onClick={event => event.stopPropagation()}>
                     <input type="checkbox" aria-label="Select row" checked={selected.has(key)}
@@ -314,14 +327,14 @@ export function Pagination({ page, size, total, onPage }) {
   const pages = Math.max(1, Math.ceil(total / size));
   const first = total ? (page - 1) * size + 1 : 0;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-sm text-slate-500 dark:border-slate-800">
-      <span>{number(first)}–{number(Math.min(page * size, total))} of {number(total)}</span>
-      <div className="flex items-center gap-2">
-        <Button size="sm" disabled={page <= 1} onClick={() => onPage(page - 1)}>Previous</Button>
-        <span className="tabular-nums">Page {number(page)} / {number(pages)}</span>
-        <Button size="sm" disabled={page >= pages} onClick={() => onPage(page + 1)}>Next</Button>
+    <nav aria-label="Pages" className="flex items-center justify-between gap-3 border-t border-line px-4 py-2 text-[13px] text-muted">
+      <span className="tabular-nums">{total ? `${number(first)}–${number(Math.min(page * size, total))} of ${number(total)}` : "0 rows"}</span>
+      <div className="flex items-center gap-1">
+        <IconButton label="Previous page" icon={ChevronLeft} disabled={page <= 1} onClick={() => onPage(page - 1)} />
+        <span className="px-1 tabular-nums">{number(page)} / {number(pages)}</span>
+        <IconButton label="Next page" icon={ChevronRight} disabled={page >= pages} onClick={() => onPage(page + 1)} />
       </div>
-    </div>
+    </nav>
   );
 }
 
@@ -333,9 +346,9 @@ export function FilePicker({ accept = ".csv,text/csv", onFile, file, hint }) {
       onDragOver={event => { event.preventDefault(); setOver(true); }}
       onDragLeave={() => setOver(false)}
       onDrop={event => { event.preventDefault(); setOver(false); const dropped = event.dataTransfer.files?.[0]; if (dropped) onFile(dropped); }}
-      className={cx("flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition",
+      className={cx("flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors",
         over ? "border-brand-400 bg-brand-50 dark:bg-brand-500/10" : "border-slate-300 dark:border-slate-700")}>
-      <p className="text-sm font-medium text-slate-700 dark:text-slate-200">{file ? file.name : "Drop a CSV file here"}</p>
+      <p className="text-sm font-medium text-slate-700 dark:text-slate-200">{file ? file.name : "Drop a file here"}</p>
       <p className="mt-1 text-xs text-slate-500">{file ? `${(file.size / 1024 / 1024).toFixed(2)} MB` : hint || "UTF-8 CSV with a header row"}</p>
       <Button size="sm" className="mt-3" onClick={() => input.current?.click()}>{file ? "Choose another file" : "Browse files"}</Button>
       <input ref={input} type="file" accept={accept} className="sr-only" onChange={event => { const chosen = event.target.files?.[0]; if (chosen) onFile(chosen); event.target.value = ""; }} />
@@ -362,22 +375,24 @@ const ToastContext = createContext(null);
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
-  const push = useCallback((tone, message) => {
+  const push = useCallback((tone, message, action) => {
     const id = Math.random().toString(36).slice(2);
-    setToasts(list => [...list, { id, tone, message }]);
-    setTimeout(() => setToasts(list => list.filter(item => item.id !== id)), tone === "error" ? 7000 : 4000);
+    setToasts(list => [...list, { id, tone, message, action }]);
+    setTimeout(() => setToasts(list => list.filter(item => item.id !== id)), tone === "error" || action ? 8000 : 4000);
   }, []);
   const value = useRef(null);
-  value.current ||= { success: message => push("success", message), error: message => push("error", message), info: message => push("info", message) };
+  value.current ||= { success: (message, action) => push("success", message, action), error: (message, action) => push("error", message, action), info: (message, action) => push("info", message, action) };
   return (
     <ToastContext.Provider value={value.current}>
       {children}
-      <div aria-live="polite" className="fixed bottom-4 right-4 z-50 flex w-[min(24rem,calc(100%-2rem))] flex-col gap-2">
+      <div aria-live="polite" className="pointer-events-none fixed bottom-20 left-1/2 z-50 flex w-[min(24rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2 lg:bottom-4">
         {toasts.map(toast => (
           <div key={toast.id} role={toast.tone === "error" ? "alert" : "status"}
-            className={cx("rounded-xl px-4 py-3 text-sm shadow-lg ring-1",
-              toast.tone === "error" ? "bg-rose-600 text-white ring-rose-700" : toast.tone === "success" ? "bg-slate-900 text-white ring-slate-800 dark:bg-white dark:text-slate-900" : "bg-white text-slate-800 ring-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:ring-slate-700")}>
-            {toast.tone === "success" && "✓ "}{toast.message}
+            className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-line bg-canvas py-2.5 pl-3.5 pr-2 text-sm text-ink shadow-lg dark:bg-raised">
+            {toast.tone === "error" ? <CircleAlert className="mt-1 size-4 shrink-0 text-rose-500" aria-hidden="true" /> : <Check className="mt-1 size-4 shrink-0 text-emerald-500" aria-hidden="true" />}
+            <span className="min-w-0 flex-1 break-words py-0.5">{toast.message}</span>
+            {toast.action && <a href={toast.action.href} className="shrink-0 py-0.5 font-medium text-link hover:underline">{toast.action.label}</a>}
+            <IconButton label="Dismiss" icon={X} className="size-6" onClick={() => setToasts(list => list.filter(item => item.id !== toast.id))} />
           </div>
         ))}
       </div>
@@ -403,6 +418,10 @@ export function useLoad(loader, deps, { poll } = {}) {
     return () => { active = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, tick]);
+  useEffect(() => {
+    window.addEventListener("oikko:reconnected", reload);
+    return () => window.removeEventListener("oikko:reconnected", reload);
+  }, [reload]);
   const shouldPoll = typeof poll === "function" ? poll(state.data) : poll;
   useEffect(() => {
     if (!shouldPoll) return undefined;
@@ -410,4 +429,120 @@ export function useLoad(loader, deps, { poll } = {}) {
     return () => clearInterval(timer);
   }, [shouldPoll, reload]);
   return { ...state, reload, setData: data => setState(current => ({ ...current, data })) };
+}
+
+// ----- menus, drawers and filters ---------------------------------------------
+
+export function Menu({ label, icon: Icon, iconOnly, variant = "secondary", size = "sm", items, align = "right", up, busy, children }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  const list = useRef(null);
+  const trigger = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    list.current?.querySelector("[role=menuitem]:not(:disabled)")?.focus();
+    const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+  function keys(event) {
+    if (!open) return;
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      setOpen(false);
+      trigger.current?.querySelector("button")?.focus();
+    }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const options = [...list.current.querySelectorAll("[role=menuitem]:not(:disabled)")];
+      const index = options.indexOf(document.activeElement);
+      options.at((index + (event.key === "ArrowDown" ? 1 : -1)) % options.length)?.focus();
+    }
+  }
+  const state = { "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen(value => !value) };
+  return (
+    <div ref={root} className="relative shrink-0" onKeyDown={keys}>
+      <span ref={trigger} className="contents">
+        {children ? children(state) : iconOnly ? <IconButton label={label} icon={Icon} {...state} /> : <Button variant={variant} size={size} icon={Icon} busy={busy} {...state}>{label}</Button>}
+      </span>
+      {open && (
+        <div ref={list} role="menu" className={cx("absolute z-40 min-w-52 rounded-xl border border-line bg-canvas p-1 shadow-xl dark:bg-raised",
+          align === "right" ? "right-0" : "left-0", up ? "bottom-full mb-1.5" : "top-full mt-1.5")}>
+          {items.filter(Boolean).map(item => item.heading ? (
+            <div key={item.heading} className="px-2.5 py-2 text-xs text-muted">{item.heading}{item.detail && <p className="truncate">{item.detail}</p>}</div>
+          ) : item.href ? (
+            <a key={item.label} role="menuitem" href={item.href} onClick={() => setOpen(false)} className={MENU_ITEM}>{item.icon && <item.icon className="size-4 text-muted" aria-hidden="true" />}{item.label}</a>
+          ) : (
+            <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}
+              className={cx(MENU_ITEM, item.danger && "text-rose-600 dark:text-rose-400")}>
+              {item.icon && <item.icon className="size-4 opacity-70" aria-hidden="true" />}<span className="flex-1">{item.label}</span>
+              {item.count !== undefined && <span className="text-xs tabular-nums text-muted">{number(item.count)}</span>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+const MENU_ITEM = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-raised disabled:opacity-50 dark:hover:bg-slate-700";
+
+// Details beside the table (the shell's #side slot), so the list stays usable while it is
+// open. On smaller screens it covers the page.
+export function Drawer({ label, onClose, children, footer }) {
+  const panel = useRef(null);
+  // The slot is in the DOM only after the shell's first render (a link to an open result).
+  const [slot, setSlot] = useState(null);
+  useEffect(() => { setSlot(document.getElementById("side")); }, []);
+  useEffect(() => {
+    if (!slot) return undefined;
+    const returnTo = document.activeElement;
+    panel.current?.focus();
+    const close = event => { if (event.key === "Escape" && !document.querySelector("dialog[open]")) onClose(); };
+    document.addEventListener("keydown", close);
+    return () => {
+      document.removeEventListener("keydown", close);
+      if (returnTo?.isConnected) returnTo.focus();
+    };
+    // Focus moves only when the drawer opens, not on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [slot]);
+  if (!slot) return null;
+  return createPortal(
+    <aside ref={panel} tabIndex={-1} role="dialog" aria-label={label}
+      className="fixed inset-0 z-40 flex flex-col bg-canvas outline-none sm:left-auto sm:w-[420px] sm:border-l sm:border-line sm:shadow-2xl xl:static xl:z-auto xl:shrink-0 xl:shadow-none dark:bg-panel">
+      <div className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line pl-5 pr-3">
+        <h2 className="truncate text-sm font-semibold">{label}</h2>
+        <IconButton label="Close" icon={X} onClick={onClose} />
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+      {footer && <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-5 py-3">{footer}</div>}
+    </aside>,
+    slot,
+  );
+}
+
+// A search box that keeps up with typing and updates the query once typing pauses.
+export function SearchBox({ value, onChange, label, className }) {
+  const [text, setText] = useState(value);
+  const sent = useRef(value);
+  useEffect(() => { if (value !== sent.current) { sent.current = value; setText(value); } }, [value]);
+  useEffect(() => {
+    if (text === sent.current) return undefined;
+    const timer = setTimeout(() => { sent.current = text; onChange(text); }, 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+  return <Input type="search" aria-label={label} placeholder={`${label}…`} autoComplete="off" spellCheck={false} value={text} onChange={event => setText(event.target.value)} className={cx("h-8 text-[13px]", className)} />;
+}
+
+export function Skeleton({ rows = 8 }) {
+  return (
+    <div role="status" aria-label="Loading" className="divide-y divide-line">
+      {Array.from({ length: rows }, (_, index) => (
+        <div key={index} className="flex h-11 items-center gap-6 px-4">
+          <span className="h-3 w-1/3 animate-pulse rounded bg-raised" /><span className="h-3 w-16 animate-pulse rounded bg-raised" /><span className="h-3 w-24 animate-pulse rounded bg-raised" />
+        </div>
+      ))}
+    </div>
+  );
 }

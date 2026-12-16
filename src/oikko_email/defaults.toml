@@ -92,7 +92,9 @@ daily_rows_per_tenant = 50000
 
 [retention]
 unverified_record_months = 18
+history_months = 18  # record of every probe attempt
 job_data_days = 30
+lookup_days = 30  # single lookups shown in the app and by GET /lookups
 
 [billing]
 accept_all_billable = false

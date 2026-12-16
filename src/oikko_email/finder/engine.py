@@ -273,6 +273,8 @@ class Finder:
             started = monotonic()
             results = self.verifier.verify_many([candidate.email for candidate in chunk])
             for candidate, result in zip(chunk, results, strict=True):
+                if result.status == Status.DO_NOT_MAIL:
+                    return _suppressed(name, domain, steps)
                 tried.append(_tried(candidate, result))
                 if result.status == Status.VALID:
                     steps.append(
@@ -329,7 +331,9 @@ class Finder:
                 f"{reason}: best candidate {best.email} by {best.source} (not provable)",
             )
         )
-        if result.status in {Status.INVALID, Status.DO_NOT_MAIL}:
+        if result.status == Status.DO_NOT_MAIL:
+            return _suppressed(name, domain, steps)
+        if result.status == Status.INVALID:
             return not_found(
                 "all_candidates_rejected",
                 steps,
@@ -373,6 +377,20 @@ class Finder:
             reasons=tuple(dict.fromkeys(reasons)),
             billable=False,
         )
+
+
+def _suppressed(name: PersonName, domain: str, steps: list[Step]) -> FindResult:
+    """R9: the person opted out. Say so, without the address and without offering another."""
+    kept = [step for step in steps if step.name not in {"candidates", "verify"}]
+    kept.append(Step("suppression", Outcome.FAIL, "this person is on the suppression list"))
+    return FindResult(
+        Status.DO_NOT_MAIL.value,
+        "suppressed",
+        reasons=["suppressed"],
+        mail_domain=domain,
+        name=name.display,
+        steps=kept,
+    )
 
 
 def _tried(candidate: Candidate, result: VerifierResult) -> dict:

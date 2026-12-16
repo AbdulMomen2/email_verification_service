@@ -1,6 +1,6 @@
 // Formatting and plain-language explanations shared by every page.
 
-export const number = value => (value ?? 0).toLocaleString("en-US");
+export const number = value => (value ?? 0).toLocaleString();
 
 export function percent(part, whole, digits = 1) {
   if (!whole) return "—";
@@ -13,7 +13,7 @@ export function rate(value, digits = 2) {
 
 export function date(value) {
   if (!value) return "—";
-  return new Date(value).toLocaleString("en-US", {
+  return new Date(value).toLocaleString(undefined, {
     month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit",
   });
 }
@@ -69,8 +69,8 @@ export const REASONS = {
   INVALID_SYNTAX: "Address format is invalid",
   EMAIL_MISSING: "No email in this row",
   DOMAIN_LITERAL_UNSUPPORTED: "IP-address domains are not supported",
-  SUPPRESSED_EMAIL: "On the suppression list",
-  SUPPRESSED_DOMAIN: "Domain is on the suppression list",
+  SUPPRESSED_EMAIL: "Address is blocked",
+  SUPPRESSED_DOMAIN: "Domain is blocked",
   MX_PRESENT: "Domain accepts mail (MX found)",
   IMPLICIT_MX: "Domain accepts mail (no MX, uses A record)",
   DOMAIN_NOT_FOUND: "Domain does not exist",
