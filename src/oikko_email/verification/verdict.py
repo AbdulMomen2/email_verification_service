@@ -47,6 +47,7 @@ SUB_STATUSES = {
         "ambiguous_person",
         "personal_domain",
         "person_required",  # extension: no usable name
+        "latin_name_required",  # extension: the script leaves vowels out
         "domain_unresolved",  # extension: no company domain could be established
     ),
 }

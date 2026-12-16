@@ -3,7 +3,7 @@ import { useState } from "react";
 import { api } from "../lib/api.js";
 import { date, number } from "../lib/format.js";
 import { statusMeta, subStatus } from "../lib/verdict.js";
-import { CandidateTable, Facts, resultFacts, Section, StatusBadge, StepList } from "./evidence.jsx";
+import { CandidateTable, Facts, resultFacts, Section, Sources, StatusBadge, StepList } from "./evidence.jsx";
 import { Button, Confirm, CopyButton, cx, ErrorNote, Menu, Spinner, useLoad, useToast } from "./kit.jsx";
 
 export const resultEmail = result => (result.mode === "find" ? result.email : result.normalized || result.email);
@@ -41,6 +41,7 @@ export function ResultBody({ result, pending, nextCheck, failed, heading, onSugg
       {tab === "details" ? (
         <div role="tabpanel">
           <div className="py-4"><Facts items={resultFacts(result, pending && nextCheck)} /></div>
+          {result.evidence?.length > 0 && <Section title="Source"><Sources evidence={result.evidence} /></Section>}
           {result.candidates?.length > 0 && <Section title="Addresses tried"><CandidateTable candidates={result.candidates} /></Section>}
           {result.steps?.length > 0 && <Section title="Checks"><StepList steps={result.steps} /></Section>}
           {children}

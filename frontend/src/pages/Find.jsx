@@ -3,13 +3,15 @@ import { useRef, useState } from "react";
 import { api } from "../lib/api.js";
 import { COMPANY_FIELD, parseCompany } from "../lib/input.js";
 import { setQuery } from "../lib/router.js";
-import { Button, ErrorNote, Field, Input, LinkButton, useToast } from "../ui/kit.jsx";
+import { Button, ErrorNote, Field, Input, LinkButton, Select, useToast } from "../ui/kit.jsx";
 import Lookups from "../ui/Lookups.jsx";
 import { SplitPage } from "../ui/Shell.jsx";
 
+const SIZES = ["1-10", "11-50", "51-200", "201-500", "501-1000", "1001-5000", "5001-10000", "10001+"];
+
 export default function Find({ route }) {
   const toast = useToast();
-  const [form, setForm] = useState({ name: "", company: "" });
+  const [form, setForm] = useState({ name: "", company: "", title: "", size: "", alias: "" });
   const [errors, setErrors] = useState({});
   const [error, setError] = useState(null);
   const [running, setRunning] = useState([]);
@@ -41,9 +43,9 @@ export default function Find({ route }) {
     if (found.company) return companyInput.current?.focus();
     setError(null);
     try {
-      await search({ full_name: form.name.trim(), [company.field]: company.value });
+      await search({ full_name: form.name.trim(), alias: form.alias.trim(), [company.field]: company.value, extra: { title: form.title.trim(), company_size: form.size } });
       // The company stays: the next search is often a colleague.
-      setForm(current => ({ ...current, name: current.name === form.name ? "" : current.name }));
+      setForm(current => (current.name === form.name ? { ...current, name: "", title: "", alias: "" } : current));
     } catch (failure) {
       setError(failure);
     }
@@ -60,14 +62,24 @@ export default function Find({ route }) {
           hint={!company ? "Domain, website, a work email there, or the name" : company.field === "company" ? "Company name. A domain gives better results." : `${COMPANY_FIELD[company.field]}`}>
           {id => <Input id={id} ref={companyInput} name="company" autoComplete="off" spellCheck={false} maxLength={320} aria-invalid={Boolean(errors.company)} value={form.company} onChange={change("company")} placeholder="acme.com…" />}
         </Field>
+        <details className="group">
+          <summary className="cursor-pointer text-[13px] font-medium text-muted hover:text-ink">More details</summary>
+          <div className="mt-3 space-y-4">
+            <Field label="Company size">
+              {id => <Select id={id} name="size" value={form.size} onChange={change("size")}><option value="">Not known</option>{SIZES.map(size => <option key={size} value={size}>{size.replace("-", "–").replace(/\d{4,}/g, value => Number(value).toLocaleString())} people</option>)}</Select>}
+            </Field>
+            <Field label="Job title">{id => <Input id={id} name="title" autoComplete="off" maxLength={200} value={form.title} onChange={change("title")} />}</Field>
+            <Field label="Nickname" hint="A name they use at work">{id => <Input id={id} name="alias" autoComplete="off" maxLength={100} value={form.alias} onChange={change("alias")} />}</Field>
+          </div>
+        </details>
         <ErrorNote error={error} />
         <Button type="submit" variant="primary" className="w-full" busy={running.length > 0}>Find email</Button>
       </form>
     )}>
       <Lookups kind="find" route={route} running={running} refresh={refresh}
         onCheck={async item => {
-          const { full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email } = item.query;
-          try { await search({ full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email }); } catch (failure) { toast.error(failure.message); }
+          const { full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email, extra = {} } = item.query;
+          try { await search({ full_name, first_name, last_name, middle_name, alias, domain, website, company: name, email, extra }); } catch (failure) { toast.error(failure.message); }
         }} />
     </SplitPage>
   );

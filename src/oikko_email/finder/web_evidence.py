@@ -11,40 +11,62 @@ import re
 import socket
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from html import unescape
-from urllib.parse import urljoin, urlsplit
+from time import monotonic
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import httpx
 
+from oikko_email import settings
+from oikko_email.finder.domain import registrable_domain
+from oikko_email.finder.visible_text import VisibleText, read_page
 from oikko_email.verification.routing import is_public_destination
 
 USER_AGENT = "OikkoBot/0.1 (+https://oikko.ai/bot; email verification research)"
-LIKELY_PAGES = (
-    "contact", "contact-us", "about", "about-us", "team", "our-team", "leadership",
-    "management", "staff", "people", "company", "who-we-are",
-)  # fmt: skip
+PRESS = frozenset({"press", "news", "media"})
 EMAIL = re.compile(r"[a-z0-9][a-z0-9._%+'-]{0,63}@[a-z0-9.-]+\.[a-z]{2,}", re.I)
 OBFUSCATED = re.compile(
     r"([a-z0-9][a-z0-9._%+-]{0,63})\s*(?:\[at\]|\(at\)|\{at\}|\s+at\s+)\s*"
     r"([a-z0-9-]+(?:\s*(?:\[dot\]|\(dot\)|\.|\s+dot\s+)\s*[a-z0-9-]+)+)",
     re.I,
 )
-MAILTO = re.compile(r"<a\b[^>]*href=[\"']mailto:([^\"'?]+)[^>]*>(.*?)</a>", re.I | re.S)
 LINK = re.compile(r"href=[\"']([^\"'#]+)[\"']", re.I)
-TAGS = re.compile(r"<[^>]+>")
+# A company site that only forwards to a profile page says nothing about its mail domain.
+PROFILE_HOSTS = frozenset(
+    {"facebook.com", "linkedin.com", "instagram.com", "twitter.com", "x.com", "youtube.com",
+     "linktr.ee", "google.com", "wixsite.com", "godaddysites.com", "sedo.com", "dan.com"}
+)  # fmt: skip
+CACHE_S = 24 * 3600
 
 Fetch = Callable[[str], tuple[int, str, str]]  # url -> (status, final_url, text)
+
+
+@dataclass(frozen=True)
+class Sighting:
+    """One published address on one page."""
+
+    address: str
+    url: str
+    source_type: str = "company_site"  # or press; a key of [inference.source_weights]
+    label: str = ""  # the link text, when it is not the address itself; often a name
+    first_seen_at: datetime | None = None
+    last_seen_at: datetime | None = None
 
 
 @dataclass
 class WebEvidence:
     domain: str
-    emails: set[str] = field(default_factory=set)
-    named: dict[str, str] = field(default_factory=dict)  # email -> anchor text (often a name)
     pages: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     text: str = ""  # visible text of the homepage (bounded), for company-name matching
+    redirect_domain: str | None = None  # where the website forwards to, if elsewhere (DOM-2)
+    sightings: list[Sighting] = field(default_factory=list)
+
+    @property
+    def emails(self) -> set[str]:
+        return {sighting.address for sighting in self.sightings}
 
 
 def _host_is_public(host: str) -> bool:
@@ -60,17 +82,17 @@ class WebCollector:
         self,
         *,
         fetch: Fetch | None = None,
-        max_pages: int = 8,
+        max_pages: int | None = None,
         max_bytes: int = 1_000_000,
-        timeout: float = 5.0,
+        timeout: float | None = None,
         allow_private: bool = False,
     ) -> None:
-        self.max_pages = max_pages
+        self.max_pages = max_pages or settings.get("finder.company_site_max_pages")
         self.max_bytes = max_bytes
-        self.timeout = timeout
+        self.timeout = timeout or settings.get("finder.company_site_timeout_s")
         self.allow_private = allow_private
         self._fetch = fetch or self._http_fetch
-        self._cache: dict[str, WebEvidence] = {}
+        self._cache: dict[str, tuple[float, WebEvidence]] = {}
 
     def _http_fetch(self, url: str) -> tuple[int, str, str]:
         host = urlsplit(url).hostname or ""
@@ -102,8 +124,8 @@ class WebCollector:
         raise ValueError("too many redirects")
 
     def collect(self, domain: str, base_url: str | None = None) -> WebEvidence:
-        if domain in self._cache:
-            return self._cache[domain]
+        if domain in self._cache and monotonic() - self._cache[domain][0] < CACHE_S:
+            return self._cache[domain][1]
         evidence = WebEvidence(domain)
         base = (base_url or f"https://{domain}").rstrip("/") + "/"
         robots = RobotFileParser()
@@ -133,13 +155,22 @@ class WebCollector:
                 evidence.errors.append(f"{urlsplit(url).path or '/'}: HTTP {status}")
                 continue
             evidence.pages.append(final_url)
+            page = read_page(html)
             if not evidence.text:
-                evidence.text = " ".join(unescape(TAGS.sub(" ", html)).split())[:20_000]
-            self._extract(html, evidence)
+                evidence.text = " ".join(f"{page.title} {page.text}".split())[:20_000]
+                evidence.redirect_domain = self._forwarded(domain, final_url)
+            self._extract(page, final_url, evidence)
             if url in (base, "http://" + base.removeprefix("https://")):
                 queue.extend(self._likely_links(html, final_url, domain))
-        self._cache[domain] = evidence
+        self._cache[domain] = (monotonic(), evidence)
         return evidence
+
+    @staticmethod
+    def _forwarded(domain: str, final_url: str) -> str | None:
+        target = registrable_domain(final_url)
+        if not target or target == registrable_domain(domain) or target in PROFILE_HOSTS:
+            return None
+        return target
 
     @staticmethod
     def _likely_links(html: str, page: str, domain: str) -> list[str]:
@@ -161,33 +192,32 @@ class WebCollector:
                 .removesuffix(".html")
                 .removesuffix(".php")
             )
-            if slug in LIKELY_PAGES:
+            if slug in settings.get("finder.likely_pages"):
                 links.append(f"{parts.scheme}://{parts.netloc}{parts.path}")
         return list(dict.fromkeys(links))
 
     @staticmethod
-    def _extract(html: str, evidence: WebEvidence) -> None:
-        domain = evidence.domain
+    def _extract(page: VisibleText, url: str, evidence: WebEvidence) -> None:
+        domains = {evidence.domain, evidence.redirect_domain} - {None}
+        source = "press" if PRESS & set(urlsplit(url).path.lower().split("/")) else "company_site"
+        now = datetime.now(UTC)
+        found: dict[str, str] = {}
 
-        def keep(email: str) -> str | None:
+        def keep(email: str, label: str = "") -> None:
             email = email.strip().strip(".").lower()
             host = email.rsplit("@", 1)[-1]
-            if host == domain or host.endswith("." + domain):
-                return email
-            return None
+            if EMAIL.fullmatch(email) and any(
+                host == domain or host.endswith("." + domain) for domain in domains
+            ):
+                found[email] = label or found.get(email, "")
 
-        for address, anchor in MAILTO.findall(html):
-            if email := keep(unescape(address)):
-                evidence.emails.add(email)
-                label = " ".join(TAGS.sub(" ", unescape(anchor)).split())
-                if label and "@" not in label and len(label) <= 60:
-                    evidence.named[email] = label
-        text = unescape(TAGS.sub(" ", html))
-        for match in EMAIL.findall(text):
-            if email := keep(match):
-                evidence.emails.add(email)
-        for local, host in OBFUSCATED.findall(text):
+        for match in EMAIL.findall(page.text):
+            keep(match)
+        for local, host in OBFUSCATED.findall(page.text):
             host = re.sub(r"\s*(?:\[dot\]|\(dot\)|\s+dot\s+)\s*", ".", host, flags=re.I)
-            host = re.sub(r"\s+", "", host)
-            if email := keep(f"{local}@{host}"):
-                evidence.emails.add(email)
+            keep(f"{local}@{re.sub(r'\s+', '', host)}")
+        for address, anchor in page.links:
+            keep(unquote(address), anchor if "@" not in anchor and len(anchor) <= 60 else "")
+        evidence.sightings += [
+            Sighting(email, url, source, label, now, now) for email, label in found.items()
+        ]

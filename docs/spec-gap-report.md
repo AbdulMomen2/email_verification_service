@@ -48,6 +48,29 @@ These rows replace the state shown in the other tables of this report.
 | CACHE-2 pre-send check | ✅ | `pre_send` / `max_age_days` on `/verify` and `/list-jobs`, MCP and the web app |
 | API-9 billing of re-checks | 🟡 | Re-checks inside the TTL and repeated retries are free; duplicates inside a job still count |
 
+## Stage 3: finder (December 17, 2026)
+
+These rows replace the finder table above.
+
+| ID | Now | Where |
+|---|---|---|
+| NAME-1..13 | ✅ | `finder/names.py`, tables in `finder/name_data.py`; one test row per rule. Arabic, Hebrew and Indic scripts return `latin_name_required`: transliterating them drops vowels and would probe wrong addresses. Japanese kanji get Chinese readings and the highest penalty. |
+| PAT-1..3 priors | ✅ | `finder/patterns.priors`; "other" is split by relative frequency, not evenly |
+| INF-1..4 learning | ✅ | `finder/learn.py`, table `finder_observations` (one row per person, hashed) |
+| INF-5 exceptions | ❌ | Numbered addresses (`john.smith2@`) are not recorded per domain |
+| INF-6 drift | 🟡 | The overtaken pattern is halved; old results are not queued for re-verification |
+| EVD-1 evidence | ✅ | `saas/evidence_store.py`: address, page, first and last seen; returned in `evidence[]`. Uploaded rows are never stored here. Opt-outs erase it. |
+| EVD-2 sources | 🟡 | Company site with press and legal pages. No Common Crawl, customer delivery data or filings. |
+| EVD-6 / TRAP-2 hidden addresses | ✅ | `finder/visible_text.py` (inline styles and common classes; external CSS is not evaluated) |
+| DOM-2 redirect domain | ✅ | `Finder._moved` |
+| RANK-1 top candidates | 🟡 | 3 when the domain has known addresses, 5 when it has none (`ranking.top_k_new_domain`); see the benchmark |
+| PER-1, 2, 4 | ✅ | `finder/engine.namesakes`, `_frontline`; titles in `defaults.toml` |
+| PER-3 employment | 🟡 | A sighting on the company site within 90 days counts. Nothing can reconfirm it otherwise, so accept-all results carry `employment_unconfirmed`. |
+
+Benchmark, `oikko-email benchmark --finder tests/fixtures/finder_people.csv` (54 invented
+people, simulated servers; it guards against regressions and does not predict live results):
+29 of 52 found with 244 probes before, 47 of 52 with 150 after, no wrong person in either.
+
 ## Web app (December 17, 2026)
 
 | ID | Now | Where |

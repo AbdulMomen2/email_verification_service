@@ -39,6 +39,7 @@ export const STEP_LABELS = {
   website: "Company website",
   pattern_learning: "Pattern learning",
   candidates: "Candidates",
+  person: "Person",
   verify: "Verification",
   suppression: "Blocked list",
   catch_all_score: "Accept-all score",
@@ -71,10 +72,11 @@ export const SUB_STATUS = {
   infra_error: "The mail server refused this server’s IP address",
   suppressed: "This address must not be contacted",
   all_candidates_rejected: "Every likely address was rejected",
-  no_work_email_likely: "Role unlikely to have a work mailbox",
-  ambiguous_person: "Several people share this name",
+  no_work_email_likely: "This kind of job rarely comes with a company mailbox",
+  ambiguous_person: "Several people at this company share this name",
   personal_domain: "Personal mail domain (Gmail, Outlook…)",
   person_required: "This row has no person’s name",
+  latin_name_required: "Enter this name in Latin letters, as the person spells it",
   domain_unresolved: "No company domain found",
 };
 
@@ -134,9 +136,7 @@ export const providerLabel = value => (value ? PROVIDERS[value] || value.replace
 export const stepDetail = text => (text || "")
   .replace(/\b[A-Z]+(?:_[A-Z]+)+\b/g, code => reason(code))
   .replace(/\bself_hosted\b/g, "own mail server")
-  .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:\+00:00|Z)/g, stamp => date(stamp))
-  .replace(/\(prior\)/g, "")
-  .replace(/\s+,/g, ",");
+  .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:\+00:00|Z)/g, stamp => date(stamp));
 
 const SOURCE = {
   prior: "Common email patterns", learned_pattern: "The company’s usual pattern", published: "Published on the company website",

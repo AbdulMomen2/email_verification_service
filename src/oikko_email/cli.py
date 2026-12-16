@@ -98,7 +98,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--reason", choices=("opt_out", "complaint", "spam_trap", "data_request"), default="opt_out"
     )
     commands.add_parser("canaries", help="Check every configured provider canary now.")
-    bench = commands.add_parser("benchmark", help="Measure verifier accuracy on a labeled CSV.")
+    bench = commands.add_parser("benchmark", help="Measure accuracy on a labeled CSV.")
+    bench.add_argument(
+        "--finder",
+        action="store_true",
+        help="Find rate on people (full_name,domain,mailbox) with simulated mail servers.",
+    )
     bench.add_argument("cases", type=Path, help="CSV with email,truth(good|bad)[,note]")
     mode = bench.add_mutually_exclusive_group()
     mode.add_argument("--live", action="store_true", help="Probe real mail servers.")
@@ -232,6 +237,12 @@ def _verify_emails(args) -> int:
 
 
 def _benchmark(args) -> int:
+    if args.finder:
+        from oikko_email.finder.benchmark import run_finder_benchmark
+
+        print(json.dumps(run_finder_benchmark(args.cases), ensure_ascii=False, indent=2))
+        return 0
+
     from oikko_email.benchmark import load_cases, run_benchmark
 
     cases = load_cases(args.cases)
@@ -290,7 +301,7 @@ def _run_list(args, services) -> int:
 
     from oikko_email.ingest import Mapping, detect_mapping, read_table, records
     from oikko_email.pipeline.export import stream_csv
-    from oikko_email.pipeline.runner import _pairs, handle_chunk
+    from oikko_email.pipeline.runner import handle_chunk, list_knowledge
 
     table = read_table(args.input.read_bytes(), args.input.name)
     mapping = detect_mapping(table)
@@ -314,11 +325,12 @@ def _run_list(args, services) -> int:
     recs = list(records(table, mapping))
     verifier = services.verifier("cli")
     finder = services.finder("cli") if mode != "verify" else None
-    pairs = _pairs(recs) if finder else []
+    pairs, shared = list_knowledge(recs) if finder else ([], set())
     results = []
     for start in range(0, len(recs), 25):
         chunk = recs[start : start + 25]
-        results += handle_chunk(mode, chunk, verifier, finder, pairs)
+        here = {index - start for index in shared}
+        results += handle_chunk(mode, chunk, verifier, finder, pairs, shared=here)
         logging.info("processed %d/%d rows", min(start + 25, len(recs)), len(recs))
     args.output.mkdir(parents=True, exist_ok=False)
     job_type = "verify" if mode == "verify" else "find"

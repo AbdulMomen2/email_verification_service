@@ -7,8 +7,8 @@ Strategy (as in Anymailfinder, Hunter and the open-source finders):
 1. Resolve the company domain (explicit domain, website, or a work email).
 2. Ask the verifier for domain facts: MX, provider, catch-all.
 3. Learn the domain's pattern from verified finds, the uploaded list, and the
-   company website (published addresses).
-4. Verify candidates in rank order in small batches; stop at the first valid.
+   company website (published addresses); without any, start from the company's size.
+4. Verify the top candidates in rank order; stop at the first valid.
 5. On accept-all domains no probe can prove a mailbox: return the best candidate
    as catch_all with a confidence that reflects the evidence, never as valid.
 """
@@ -16,14 +16,23 @@ Strategy (as in Anymailfinder, Hunter and the open-source finders):
 import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Protocol
 
+from oikko_email import settings
 from oikko_email.finder.domain import DomainResolution, company_domain_guesses, resolve_domain
-from oikko_email.finder.learn import MemoryPatternStore, PatternStore, learn_weights
-from oikko_email.finder.names import PersonName, parse_name
-from oikko_email.finder.patterns import Candidate, rank_candidates
-from oikko_email.finder.web_evidence import WebCollector, WebEvidence
+from oikko_email.finder.learn import (
+    MONTH_DAYS,
+    MemoryPatternStore,
+    PatternStore,
+    learn,
+    observe,
+    observe_labels,
+)
+from oikko_email.finder.names import NeedsLatinName, PersonName, parse_name
+from oikko_email.finder.patterns import Candidate, priors, rank_candidates, size_band
+from oikko_email.finder.web_evidence import Sighting, WebCollector, WebEvidence
 from oikko_email.verification.engine import DomainFacts, VerifierResult
 from oikko_email.verification.verdict import (
     CatchAllEvidence,
@@ -57,6 +66,16 @@ class PersonQuery:
     # Tie-breakers only (spec PER-1): title, country, linkedin_url, phone,
     # company_size, industry. Never used as pattern inputs.
     extra: dict = field(default_factory=dict)
+
+    def parsed_name(self) -> PersonName | None:
+        return parse_name(
+            self.full_name,
+            self.first_name,
+            self.last_name,
+            middle=self.middle_name,
+            alias=self.alias,
+            country=self.extra.get("country"),
+        )
 
 
 @dataclass
@@ -109,23 +128,32 @@ class Finder:
         *,
         patterns: PatternStore | None = None,
         web: WebCollector | None = None,
-        max_checks: int = 8,
-        batch: int = 3,
+        max_checks: int | None = None,
         web_base_url: dict[str, str] | None = None,
     ) -> None:
         self.verifier = verifier
         self.patterns = patterns or MemoryPatternStore()
         self.web = web
         self.max_checks = max_checks
-        self.batch = batch
         self.web_base_url = web_base_url or {}
         self._facts: dict[str, DomainFacts] = {}
 
     def find(
-        self, query: PersonQuery, *, list_pairs: list[tuple[PersonName, str]] = ()
+        self,
+        query: PersonQuery,
+        *,
+        list_pairs: Sequence[tuple[PersonName, str]] = (),
+        namesake: bool = False,
     ) -> FindResult:
+        """`namesake`: the list has another person with this name at this company."""
         steps: list[Step] = []
-        name = parse_name(query.full_name, query.first_name, query.last_name)
+        try:
+            name = query.parsed_name()
+        except NeedsLatinName:
+            steps.append(
+                Step("name", Outcome.FAIL, "this script leaves vowels out; use the Latin spelling")
+            )
+            return not_found("latin_name_required", steps)
         if name is None:
             steps.append(Step("name", Outcome.FAIL, "a person's name is required"))
             return not_found("person_required", steps)
@@ -154,6 +182,9 @@ class Finder:
             steps.append(Step("domain", Outcome.INFO, f"{domain} has no mail; trying {alternate}"))
             domain, facts = alternate, self._domain_facts(alternate)
         steps.extend(facts.steps)
+        evidence = self._web(domain, steps)
+        if moved := self._moved(domain, facts, evidence, steps):
+            domain, facts = moved
         if facts.routing not in ROUTABLE:
             steps.append(Step("mail_server", Outcome.FAIL, f"{domain} does not receive email"))
             return not_found("no_mail_host", steps, mail_domain=domain, name=name.display)
@@ -169,41 +200,68 @@ class Finder:
             )
         )
 
-        evidence = self._web(domain, steps)
-        weights, notes = learn_weights(
-            self.patterns.patterns(domain),
-            [pair for pair in list_pairs if pair[1].endswith("@" + domain)],
-            evidence.named if evidence else None,
+        seen = [s for s in evidence.sightings if s.address.endswith("@" + domain)]
+        known = self.patterns.observations(domain)
+        for other, email in list_pairs:
+            if email.endswith("@" + domain):
+                known += observe(other, email, "customer_list")
+        known += observe_labels({s.address: (s.label, s.last_seen_at) for s in seen if s.label})
+        size = query.extra.get("company_size")
+        learned = learn(
+            known, priors(size, query.extra.get("industry"), query.extra.get("country"))
         )
-        if notes:
-            steps.append(Step("pattern_learning", Outcome.INFO, "; ".join(dict.fromkeys(notes))))
+        if learned.people:
+            note = f"{learned.top} fits {learned.top_people} of {learned.people} known addresses"
+            if learned.replaced:
+                note += f"; it has replaced {learned.replaced}"
         else:
+            note = f"no known addresses; using patterns typical for {size_band(size)} people"
+        steps.append(Step("pattern_learning", Outcome.INFO, note))
+
+        strengths = _strengths(name, seen)
+        candidates = rank_candidates(
+            name,
+            domain,
+            learned.probabilities,
+            strengths,
+            learned=learned.people > 0,
+            limit=self.max_checks
+            or settings.get("ranking.top_k" if learned.people else "ranking.top_k_new_domain"),
+        )
+        exact = [email for email, strength in strengths.items() if strength >= 1.0]
+        if len(exact) > 1 or (namesake and not exact):
             steps.append(
-                Step("pattern_learning", Outcome.INFO, "no domain evidence, using global priors")
+                Step("person", Outcome.FAIL, f"more than one {name.display} at this company")
             )
-        published = evidence.emails if evidence else set()
-        candidates = rank_candidates(name, domain, weights, published, limit=self.max_checks)
+            return not_found("ambiguous_person", steps, mail_domain=domain, name=name.display)
+        if not exact and _frontline(query.extra.get("title")):
+            steps.append(
+                Step("person", Outcome.FAIL, "this kind of job rarely comes with a mailbox")
+            )
+            return not_found("no_work_email_likely", steps, mail_domain=domain, name=name.display)
         steps.append(
             Step(
                 "candidates",
                 Outcome.INFO,
-                ", ".join(f"{c.email.split('@')[0]} ({c.source})" for c in candidates[:5]),
+                ", ".join(candidate.email.split("@")[0] for candidate in candidates),
             )
         )
 
         if facts.catch_all is True or not facts.probe_supported:
-            return self._unprovable(name, domain, candidates, facts, steps)
-        return self._verify(name, domain, candidates, steps)
+            result = self._unprovable(name, domain, candidates, facts, steps, seen)
+        else:
+            result = self._verify(name, domain, candidates, steps)
+        result.evidence = _lineage(result, seen, learned)
+        return result
 
     def find_many(self, queries: Sequence[PersonQuery]) -> list[FindResult]:
         """Find for many people; list rows with known emails teach each domain's pattern."""
-        pairs: list[tuple[PersonName, str]] = []
-        for query in queries:
-            if query.email and "@" in query.email:
-                name = parse_name(query.full_name, query.first_name, query.last_name)
-                if name:
-                    pairs.append((name, query.email.strip().lower()))
-        return [self.find(query, list_pairs=pairs) for query in queries]
+        pairs = known_pairs(queries)
+        shared = namesakes(queries)
+        return [
+            self.find(query, list_pairs=pairs, namesake=index in shared)
+            for index, query in enumerate(queries)
+        ]
 
     # ----- internals ------------------------------------------------------------
 
@@ -235,14 +293,32 @@ class Finder:
             None, "none", "domain_unresolved", f"no verified domain found for {company}"
         )
 
+    def _moved(
+        self, domain: str, facts: DomainFacts, evidence: WebEvidence, steps: list[Step]
+    ) -> tuple[str, DomainFacts] | None:
+        """Spec DOM-2: the website forwards to another domain. Use that one when the first
+        receives no mail, or when the site publishes addresses only there."""
+        target = evidence.redirect_domain
+        if target is None:
+            return None
+        hosts = {address.rsplit("@", 1)[-1] for address in evidence.emails}
+        if facts.routing in ROUTABLE and not (target in hosts and domain not in hosts):
+            return None
+        moved = self._domain_facts(target)
+        if moved.routing not in ROUTABLE:
+            return None
+        steps.append(Step("domain", Outcome.INFO, f"{domain} forwards to {target}; using it"))
+        steps.extend(moved.steps)
+        return target, moved
+
     def _domain_facts(self, domain: str) -> DomainFacts:
         if domain not in self._facts:
             self._facts[domain] = self.verifier.domain_facts(domain)
         return self._facts[domain]
 
-    def _web(self, domain: str, steps: list[Step]) -> WebEvidence | None:
+    def _web(self, domain: str, steps: list[Step]) -> WebEvidence:
         if self.web is None:
-            return None
+            return WebEvidence(domain)
         started = monotonic()
         evidence = self.web.collect(domain, self.web_base_url.get(domain))
         detail = f"{len(evidence.pages)} pages, {len(evidence.emails)} emails on {domain}"
@@ -263,11 +339,8 @@ class Finder:
     ) -> FindResult:
         tried: list[dict] = []
         unknown: list[tuple[Candidate, VerifierResult]] = []
-        # The top candidate alone first (most finds hit it), then small batches that share
-        # one SMTP session. Few RCPTs per session avoids "too many invalid recipients" blocks.
-        bounds = [0, 1]
-        while bounds[-1] < len(candidates):
-            bounds.append(min(bounds[-1] + self.batch, len(candidates)))
+        # The top candidate alone first (most finds hit it), then the rest in one SMTP session.
+        bounds = [0, 1, len(candidates)] if len(candidates) > 1 else [0, len(candidates)]
         for start, end in zip(bounds, bounds[1:], strict=False):
             chunk = candidates[start:end]
             started = monotonic()
@@ -285,7 +358,10 @@ class Finder:
                             _ms(started),
                         )
                     )
-                    self.patterns.record(domain, candidate.pattern, verified=True)
+                    if candidate.pattern != "other":
+                        self.patterns.record(
+                            domain, candidate.email, candidate.pattern, "verified_find"
+                        )
                     return _found(name, domain, candidate, result, tried, steps)
                 if result.status in {Status.UNKNOWN, Status.ACCEPT_ALL, Status.RISKY}:
                     unknown.append((candidate, result))
@@ -319,6 +395,7 @@ class Finder:
         candidates: list[Candidate],
         facts: DomainFacts,
         steps: list[Step],
+        seen: list[Sighting],
     ) -> FindResult:
         """Spec RANK-2: on an accept-all domain verify only the top candidate."""
         best = candidates[0]
@@ -343,17 +420,20 @@ class Finder:
                 candidates_tried=1,
             )
         if facts.catch_all is True or result.status == Status.ACCEPT_ALL:
-            result = self._score_accept_all(best, result, steps)
+            result = self._score_accept_all(
+                best, result, steps, _seen_lately(name, best.email, seen)
+            )
         return _found(name, domain, best, result, [_tried(best, result)], steps)
 
     @staticmethod
     def _score_accept_all(
-        candidate: Candidate, result: VerifierResult, steps: list[Step]
+        candidate: Candidate, result: VerifierResult, steps: list[Step], employed: bool
     ) -> VerifierResult:
         """Spec CA-2/CA-3: the ranking is the answer; score it from the finder's evidence."""
         evidence = CatchAllEvidence(
             pattern=candidate.probability,
-            evidence=1.0 if candidate.source == "published" else 0.0,
+            evidence=candidate.evidence,
+            employment_fresh=employed,
             bounced="hard_bounce_history" in result.reasons,
         )
         score = catch_all_score(evidence)
@@ -368,6 +448,8 @@ class Finder:
             )
         )
         reasons = [r for r in result.reasons if not r.startswith("catch_all_score:")]
+        if not employed:  # PER-3: a leaver's address may still accept mail
+            reasons.append("employment_unconfirmed")
         reasons += [f"catch_all_score:{score}", f"pattern_probability:{evidence.pattern:.2f}"]
         return replace(
             result,
@@ -377,6 +459,125 @@ class Finder:
             reasons=tuple(dict.fromkeys(reasons)),
             billable=False,
         )
+
+
+def known_pairs(queries: Sequence[PersonQuery]) -> list[tuple[PersonName, str]]:
+    """People in the list whose address is known; they show how their company builds it."""
+    pairs = []
+    for query in queries:
+        if "@" in query.email:
+            try:
+                name = query.parsed_name()
+            except NeedsLatinName:
+                continue
+            if name and name.last:
+                pairs.append((name, query.email.strip().lower()))
+    return pairs
+
+
+def namesakes(queries: Sequence[PersonQuery]) -> set[int]:
+    """PER-2: rows that name different people with the same name at the same company. A
+    repeated row is the same person; a different profile or job title is not."""
+    groups: dict[tuple[str, str], list[int]] = {}
+    for index, query in enumerate(queries):
+        try:
+            name = query.parsed_name()
+        except NeedsLatinName:
+            continue
+        company = resolve_domain(
+            domain=query.domain, website=query.website, email=query.email
+        ).domain
+        if name and company:
+            groups.setdefault((name.display, company), []).append(index)
+    found: set[int] = set()
+    for rows in groups.values():
+        for key in ("linkedin_url", "title"):
+            values = {
+                str(queries[i].extra.get(key) or "").strip().lower().rstrip("/") for i in rows
+            }
+            if len(values - {""}) > 1:
+                found.update(rows)
+                break
+            if values - {""} and key == "linkedin_url":
+                break  # one profile: one person, whatever the titles say
+    return found
+
+
+def _frontline(title: str | None) -> bool:
+    """PER-4: drivers, cashiers and the like, but not their managers."""
+    words = " " + re.sub(r"[^a-z]+", " ", (title or "").lower()) + " "
+    if any(f" {word} " in words for word in settings.get("finder.office_words")):
+        return False
+    return any(f" {job} " in words for job in settings.get("finder.frontline_titles"))
+
+
+def _names_person(name: PersonName, label: str) -> bool:
+    try:
+        other = parse_name(label)
+    except NeedsLatinName:
+        return False
+    if other is None or not other.last:
+        return False
+    spelled = {(variant.first, variant.last) for variant in name.variants}
+    return (other.first, other.last) in spelled
+
+
+def _strengths(name: PersonName, seen: list[Sighting]) -> dict[str, float]:
+    """How strongly the company's pages support each address: 1.0 when it stands next to this
+    person's name, otherwise by number of pages and age."""
+    now = datetime.now(UTC)
+    half_life = settings.get("inference.recency_half_life_months") * MONTH_DAYS
+    pages: dict[str, list[Sighting]] = {}
+    for sighting in seen:
+        pages.setdefault(sighting.address, []).append(sighting)
+    strengths = {}
+    for address, group in pages.items():
+        if any(sighting.label and _names_person(name, sighting.label) for sighting in group):
+            strengths[address] = 1.0
+            continue
+        last = max((s.last_seen_at for s in group if s.last_seen_at), default=now)
+        fresh = 0.5 ** (max(0.0, (now - last).days) / half_life)
+        strengths[address] = round(min(0.95, 0.7 + 0.1 * len(group)) * fresh, 3)
+    return strengths
+
+
+def _seen_lately(name: PersonName, email: str, seen: list[Sighting]) -> bool:
+    """PER-3: the company's site showed this person within the last 90 days."""
+    limit = settings.get("catch_all.employment_fresh_days")
+    now = datetime.now(UTC)
+    return any(
+        (s.address == email or (s.label and _names_person(name, s.label)))
+        and s.last_seen_at is not None
+        and (now - s.last_seen_at).days <= limit
+        for s in seen
+    )
+
+
+def _lineage(result: FindResult, seen: list[Sighting], learned) -> list[dict]:
+    """EVD-1: what the returned address rests on, strongest first."""
+    if result.email is None:
+        return []
+    found = [
+        {
+            "source_type": sighting.source_type,
+            "source_url": sighting.url,
+            "first_seen_at": sighting.first_seen_at.isoformat() if sighting.first_seen_at else None,
+            "last_seen_at": sighting.last_seen_at.isoformat() if sighting.last_seen_at else None,
+        }
+        for sighting in seen
+        if sighting.address == result.email
+    ]
+    if learned.top and result.pattern == learned.top:
+        found.append(
+            {
+                "source_type": "domain_pattern",
+                "source_url": None,
+                "pattern": learned.top,
+                "people": learned.top_people,
+                "known_people": learned.people,
+            }
+        )
+    return found
 
 
 def _suppressed(name: PersonName, domain: str, steps: list[Step]) -> FindResult:

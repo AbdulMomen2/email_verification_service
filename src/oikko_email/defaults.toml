@@ -10,7 +10,10 @@ region = "ovh-default"  # SEC-4: where data is stored; informational until regio
 w_pattern = 0.6
 w_evidence = 0.4
 max_normalisation_penalty = 0.3
-top_k = 3
+top_k = 3  # RANK-1: candidates checked when the domain has known addresses
+# With no known address the pattern itself is a guess, so a few more are tried. Compare with
+# `oikko-email benchmark --finder` before changing either number.
+top_k_new_domain = 5
 
 [inference]
 min_people = 3
@@ -121,9 +124,16 @@ frontline_titles = [
   "sales associate", "retail associate", "factory worker", "machine operator",
   "line worker", "assembler", "laborer", "labourer", "courier", "delivery",
 ]
+# A title with one of these words is an office job ("Driver Manager", "Server Engineer").
+office_words = [
+  "manager", "director", "head", "chief", "lead", "supervisor", "owner", "founder", "partner",
+  "president", "vp", "officer", "engineer", "developer", "administrator", "admin", "analyst",
+  "coordinator", "recruiter", "specialist", "consultant", "architect", "dispatcher",
+]
 
 # PAT-2: share of first / flast / first.last / other by company size (Interseller data
-# via Prospeo; 501-1,000 and 5,001-10,000 interpolated). "other" is split evenly.
+# via Prospeo; 501-1,000 and 5,001-10,000 interpolated). "other" is split by the relative
+# frequency of the remaining patterns.
 [finder.size_priors]
 "1-10" = [0.71, 0.13, 0.10, 0.06]
 "11-50" = [0.42, 0.27, 0.23, 0.08]

@@ -137,6 +137,8 @@ class SuppressionStore:
         raw = list(addresses)
         normalized = [address for address in map(normalize, raw) if address]
         added = 0
+        from oikko_email.saas.evidence_store import forget
+
         with self.store.connect() as connection:
             salt = self._salt(connection)
             for address in sorted(set(normalized)):
@@ -148,6 +150,7 @@ class SuppressionStore:
             connection.execute(
                 "DELETE FROM verifier_results WHERE normalized_email = ANY(%s)", (normalized,)
             )
+            forget(connection, normalized)
         return {
             "added": added,
             "already_present": len(set(normalized)) - added,

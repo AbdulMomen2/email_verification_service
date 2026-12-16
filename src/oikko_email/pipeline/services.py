@@ -155,12 +155,16 @@ class Services:
 
     def finder(self, tenant: str) -> Finder:
         if self.store is not None:
+            from oikko_email.saas.evidence_store import StoredWeb
+            from oikko_email.saas.suppression_store import SuppressionStore
             from oikko_email.saas.verifier_store import PostgresPatternStore
 
-            patterns = PostgresPatternStore(self.store)
+            patterns, web = PostgresPatternStore(self.store), None
+            if self.web is not None:
+                web = StoredWeb(self.store, self.web, SuppressionStore(self.store).match)
         else:
-            patterns = self._memory_patterns
-        return Finder(self.verifier(tenant), patterns=patterns, web=self.web)
+            patterns, web = self._memory_patterns, self.web
+        return Finder(self.verifier(tenant), patterns=patterns, web=web)
 
     def health(self, max_age_s: float = 60) -> HealthReport:
         if self.fixture is not None:

@@ -4,7 +4,6 @@ import pytest
 
 from oikko_email.jobs.store import JobStore
 from oikko_email.saas.verifier_store import (
-    PostgresPatternStore,
     PostgresVerifierCache,
     UsageMeter,
 )
@@ -51,12 +50,7 @@ def test_bounces_override_and_evict_cached_results(store):
     assert result.sub_status == "mailbox_not_found"
 
 
-def test_patterns_and_usage(store):
-    patterns = PostgresPatternStore(store)
-    patterns.record("acme.com", "first.last", verified=True)
-    patterns.record("acme.com", "first.last", verified=True)
-    patterns.record("acme.com", "flast", verified=False)
-    assert patterns.patterns("acme.com") == {"first.last": (2, 0), "flast": (0, 1)}
+def test_usage(store):
     meter = UsageMeter(store)
     meter.add("tenant-a", "verifications", 3)
     meter.add("tenant-a", "verifications", 2)

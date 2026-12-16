@@ -84,6 +84,30 @@ export function resultFacts(result, nextCheck) {
   ];
 }
 
+const SOURCE_TYPE = { company_site: "Company website", press: "Company press page" };
+const pagePath = url => { try { const { host, pathname } = new URL(url); return host + (pathname === "/" ? "" : pathname); } catch { return url; } };
+
+// Where a found address comes from: the pages that publish it, or the addresses it follows.
+export function Sources({ evidence = [] }) {
+  return (
+    <ul className="space-y-3 text-[13px]">
+      {evidence.map((item, index) => (
+        <li key={item.source_url || index}>
+          {item.source_type === "domain_pattern" ? (
+            <><p className="font-medium">Same pattern as {item.people === 1 ? "another address" : `${item.people} addresses`} at this company</p><p className="text-muted">{item.pattern}, {item.people} of {item.known_people} known</p></>
+          ) : (
+            <>
+              <p className="font-medium">{SOURCE_TYPE[item.source_type] || item.source_type}</p>
+              <a href={/^https?:/.test(item.source_url) ? item.source_url : undefined} target="_blank" rel="noreferrer" className="break-all text-link hover:underline">{pagePath(item.source_url)}</a>
+              {item.last_seen_at && <p className="text-muted">Last seen {date(item.last_seen_at)}</p>}
+            </>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function CandidateTable({ candidates = [] }) {
   if (!candidates.length) return null;
   return (

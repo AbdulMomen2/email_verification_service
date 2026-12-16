@@ -184,12 +184,13 @@ class LocalBackend:
             return self._job_summary(job)
         if len(table.rows) > MAX_INLINE_ROWS:
             raise ValueError(f"Without a job database, lists are limited to {MAX_INLINE_ROWS} rows")
-        from oikko_email.pipeline.runner import _pairs, handle_chunk
+        from oikko_email.pipeline.runner import handle_chunk, list_knowledge
 
         recs = list(records(table, chosen))
         verifier = self.services.verifier(self.tenant)
         finder = self.services.finder(self.tenant) if job_type != "verify" else None
-        results = handle_chunk(job_type, recs, verifier, finder, _pairs(recs) if finder else [])
+        pairs, shared = list_knowledge(recs) if finder else ([], set())
+        results = handle_chunk(job_type, recs, verifier, finder, pairs, shared=shared)
         job_id = str(uuid4())
         job = {
             "id": job_id,

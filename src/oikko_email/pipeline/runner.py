@@ -14,8 +14,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from oikko_email.finder.engine import PersonQuery
-from oikko_email.finder.names import parse_name
+from oikko_email.finder.engine import PersonQuery, known_pairs, namesakes
 from oikko_email.ingest import Mapping, read_table, records
 from oikko_email.pipeline.store import LEASE, ListStore
 from oikko_email.verification.retry import next_retry, settled
@@ -49,9 +48,16 @@ def _query(values: dict[str, str]) -> PersonQuery:
 
 
 def handle_chunk(
-    job_type: str, chunk, verifier, finder, pairs, max_age_days: float | None = None
+    job_type: str,
+    chunk,
+    verifier,
+    finder,
+    pairs,
+    max_age_days: float | None = None,
+    shared: frozenset[int] | set[int] = frozenset(),
 ) -> list[tuple[str, dict]]:
-    """Return (status, result) per record, in order."""
+    """Return (status, result) per record, in order. `shared` holds the positions of people
+    who share their name with a colleague in the list."""
     out: list[tuple[str, dict] | None] = [None] * len(chunk)
     verify_at = []
     find_at = []
@@ -73,23 +79,17 @@ def handle_chunk(
         query = _query(chunk[index].values)
         if job_type == "find_missing":
             query = PersonQuery(**{**query.__dict__, "email": ""})
-        found = finder.find(query, list_pairs=pairs).to_dict()
+        found = finder.find(query, list_pairs=pairs, namesake=index in shared).to_dict()
         found["mode"] = "find"
         out[index] = (found["status"], found)
     return out
 
 
-def _pairs(recs) -> list:
-    pairs = []
-    for record in recs:
-        values = record.values
-        if values.get("email") and "@" in values["email"]:
-            name = parse_name(
-                values.get("full_name"), values.get("first_name"), values.get("last_name")
-            )
-            if name:
-                pairs.append((name, values["email"].strip().lower()))
-    return pairs
+def list_knowledge(recs) -> tuple[list, set[int]]:
+    """What the whole list tells about its people: known addresses, and rows whose name a
+    colleague shares."""
+    queries = [_query(record.values) for record in recs]
+    return known_pairs(queries), namesakes(queries)
 
 
 @contextmanager
@@ -125,7 +125,7 @@ def _process(job: dict, lists: ListStore, services) -> str:
     recs = list(records(table, mapping))
     verifier = services.verifier(tenant)
     finder = services.finder(tenant) if job["job_type"] != "verify" else None
-    pairs = _pairs(recs) if finder else []
+    pairs, shared = list_knowledge(recs) if finder else ([], set())
     meter = services.usage()
     max_age_days = (job.get("options") or {}).get("max_age_days")
     earlier: dict[int, tuple[int, datetime]] = {}
@@ -141,7 +141,13 @@ def _process(job: dict, lists: ListStore, services) -> str:
     for start in range(0, len(selected), CHUNK):
         part = selected[start : start + CHUNK]
         results = handle_chunk(
-            job["job_type"], [rec for _, rec in part], verifier, finder, pairs, max_age_days
+            job["job_type"],
+            [rec for _, rec in part],
+            verifier,
+            finder,
+            pairs,
+            max_age_days,
+            {place for place, (no, _) in enumerate(part) if no in shared},
         )
         now = datetime.now(UTC)
         retries: dict[int, datetime] = {}

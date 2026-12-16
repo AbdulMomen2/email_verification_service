@@ -8,6 +8,9 @@ shared so every tenant benefits from fewer probes.
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
+
+from oikko_email.finder.learn import Observation
 
 MIGRATION = """
 CREATE TABLE IF NOT EXISTS verifier_results (
@@ -137,28 +140,43 @@ class PostgresVerifierCache:
 
 
 class PostgresPatternStore:
-    """Learned email patterns per domain, shared across tenants."""
+    """How each domain builds addresses, one row per known person (a hash, not the address).
+    Shared by every workspace; holds verified finds only, never uploaded rows."""
 
     def __init__(self, store) -> None:
         self.store = store
 
-    def patterns(self, domain: str) -> dict[str, tuple[int, int]]:
+    def observations(self, domain: str) -> list[Observation]:
         with self.store.connect() as connection:
             rows = connection.execute(
-                "SELECT pattern, verified, observed FROM finder_domain_patterns WHERE domain = %s",
+                "SELECT person, pattern, source, seen_at FROM finder_observations"
+                " WHERE domain = %s",
                 (domain,),
             ).fetchall()
-        return {row["pattern"]: (row["verified"], row["observed"]) for row in rows}
+            # Counts kept before people were told apart.
+            older = connection.execute(
+                "SELECT pattern, verified, last_seen FROM finder_domain_patterns"
+                " WHERE domain = %s AND verified > 0",
+                (domain,),
+            ).fetchall()
+        found = [
+            Observation(row["pattern"], bytes(row["person"]).hex(), row["source"], row["seen_at"])
+            for row in rows
+        ]
+        return found + [
+            Observation(row["pattern"], f"{row['pattern']}:{index}", "verified_find",
+                        row["last_seen"])
+            for row in older
+            for index in range(min(row["verified"], 5))
+        ]  # fmt: skip
 
-    def record(self, domain: str, pattern: str, *, verified: bool) -> None:
+    def record(self, domain: str, email: str, pattern: str, source: str) -> None:
         with self.store.connect() as connection:
             connection.execute(
-                "INSERT INTO finder_domain_patterns (domain, pattern, verified, observed)"
-                " VALUES (%s, %s, %s, %s) ON CONFLICT (domain, pattern) DO UPDATE SET"
-                " verified = finder_domain_patterns.verified + EXCLUDED.verified,"
-                " observed = finder_domain_patterns.observed + EXCLUDED.observed,"
-                " last_seen = now()",
-                (domain, pattern, int(verified), int(not verified)),
+                "INSERT INTO finder_observations (domain, person, pattern, source)"
+                " VALUES (%s, %s, %s, %s) ON CONFLICT (domain, person) DO UPDATE SET"
+                " pattern = EXCLUDED.pattern, source = EXCLUDED.source, seen_at = now()",
+                (domain, sha256(email.lower().encode()).digest(), pattern, source),
             )
 
 

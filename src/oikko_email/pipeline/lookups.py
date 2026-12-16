@@ -118,7 +118,7 @@ class Lookups:
                 "query": {
                     key: value
                     for key, value in row["payload"].items()
-                    if value and key not in {"max_age_days", "extra"}
+                    if value and key != "max_age_days"
                 },
                 "created_at": row["created_at"].isoformat(),
                 "result": shown["result"],

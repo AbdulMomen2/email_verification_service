@@ -1,56 +1,152 @@
 import threading
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 import pytest
 
+from oikko_email.finder.benchmark import run_finder_benchmark
 from oikko_email.finder.domain import company_domain_guesses, registrable_domain, resolve_domain
 from oikko_email.finder.engine import Finder, PersonQuery
-from oikko_email.finder.names import parse_name
-from oikko_email.finder.patterns import rank_candidates, which_patterns
+from oikko_email.finder.learn import Observation, learn
+from oikko_email.finder.names import NeedsLatinName, parse_name
+from oikko_email.finder.patterns import priors, rank_candidates, size_band, which_patterns
 from oikko_email.finder.web_evidence import WebCollector
 from oikko_email.verification.smtp_fixture import fixture_verifier, running_fixture
 
 
+def readings(name, limit=0.3):
+    """`first last` of each variant within the penalty limit."""
+    return {f"{v.first} {v.last}".strip() for v in name.variants if v.penalty <= limit}
+
+
 @pytest.mark.parametrize(
-    ("raw", "first", "last", "extra"),
+    ("raw", "country", "first", "last", "also"),
     [
-        ("Jane Doe", "jane", "doe", {}),
-        ("Dr. Jane A. Doe, PhD", "jane", "doe", {"middle": "a"}),
-        ("Doe, Jane", "jane", "doe", {}),
-        ("José García-López", "jose", "garcialopez", {"lasts": {"garcia", "lopez"}}),
-        ("Jürgen Müller", "jurgen", "muller", {"lasts": {"mueller"}}),
-        ("Robert (Bob) Smith Jr.", "robert", "smith", {"nick": "bob"}),
-        ("Ludwig van Beethoven", "ludwig", "vanbeethoven", {"lasts": {"beethoven"}}),
-        ("Seán O'Brien", "sean", "obrien", {}),
+        ("Jane Doe", "", "jane", "doe", set()),
+        ("Doe, Jane", "", "jane", "doe", set()),
+        # NAME-1 titles and degrees; md is a degree only at the end
+        ("Dr. Jane A. Doe, PhD", "", "jane", "doe", set()),
+        ("Eng. Omar Farouk", "", "omar", "farouk", {"umar farouk"}),
+        ("Sarah Lane, MD", "", "sarah", "lane", set()),
+        # NAME-2, 3, 4
+        ("Seán O'Brien", "", "sean", "obrien", set()),
+        ("Jürgen Müller", "", "jurgen", "muller", {"jurgen mueller"}),
+        ("Jean-Pierre Dubois", "", "jeanpierre", "dubois",
+         {"jean-pierre dubois", "jean dubois", "jp dubois"}),
+        ("José García-López", "", "jose", "garcialopez",
+         {"jose garcia", "jose lopez", "jose garcia-lopez"}),
+        # NAME-5 two surnames: father's first in Spanish, last in Portuguese
+        ("María García López", "ES", "maria", "garcia",
+         {"maria lopez", "maria garcialopez", "maria garcia-lopez"}),
+        ("Juan Carlos García López", "Mexico", "juan", "garcia", {"juancarlos garcia"}),
+        ("João Silva Santos", "BR", "joao", "santos", {"joao silva"}),
+        ("Jose Garcia Smith", "", "jose", "smith", {"jose garcia"}),
+        # NAME-6 particles, with and without
+        ("Ludwig van Beethoven", "", "ludwig", "vanbeethoven", {"ludwig beethoven"}),
+        ("Ahmed Al-Rashid", "", "ahmed", "alrashid", {"ahmed rashid"}),
+        ("Siti binti Hassan", "", "siti", "bintihassan", {"siti hassan"}),
+        # NAME-7 family name first
+        ("Tanaka Taro", "JP", "taro", "tanaka", {"tanaka taro"}),
+        ("Wang Wei", "", "wang", "wei", {"wei wang"}),
+        ("Kim Min Jun", "KR", "minjun", "kim", {"mj kim"}),
+        ("Kim Johnson", "", "kim", "johnson", set()),
+        # NAME-8 Muhammad as a prefix
+        ("Md. Rahim Uddin", "", "rahim", "uddin", {"md uddin", "mdrahim uddin"}),
+        ("Mohammad Arif Khan", "", "arif", "khan", {"mohammad khan"}),
+        ("Mohammed Ali", "", "mohammed", "ali", {"muhammad ali"}),
+        ("Md. Rahim", "", "rahim", "", {"md rahim"}),
+        # NAME-9 spellings
+        ("Abdul Rahman Chowdhury", "", "abdulrahman", "chowdhury", {"abdulrahman choudhury"}),
+        # NAME-10 one name: nothing is invented
+        ("Madonna", "", "madonna", "", set()),
+        # NAME-11 nicknames both ways
+        ("Robert (Bob) Smith Jr.", "", "robert", "smith", {"bob smith"}),
+        ("Bob Miller", "", "bob", "miller", {"robert miller"}),
+        # NAME-12 other scripts
+        ("Иван Петров", "", "ivan", "petrov", set()),
+        ("Петров Иван Сергеевич", "", "ivan", "petrov", set()),
+        ("김민준", "", "minjun", "kim", {"minjun gim"}),
+        ("王伟", "", "wei", "wang", set()),
+        ("欧阳娜娜", "", "nana", "ouyang", set()),
     ],
-)
-def test_name_parsing(raw, first, last, extra):
-    name = parse_name(raw)
+)  # fmt: skip
+def test_name_readings(raw, country, first, last, also):
+    name = parse_name(raw, country=country)
     assert (name.first, name.last) == (first, last)
-    if "middle" in extra:
-        assert name.middle == extra["middle"]
-    if "lasts" in extra:
-        assert extra["lasts"] <= set(name.last_variants)
-    if "nick" in extra:
-        assert extra["nick"] in name.nicknames
+    assert also <= readings(name)
+    penalties = [variant.penalty for variant in name.variants]
+    assert penalties == sorted(penalties) and penalties[0] <= 0.2 and penalties[-1] <= 0.3
 
 
-def test_unusable_names():
-    assert parse_name("Madonna") is None
-    assert parse_name("") is None
+def test_name_columns_alias_and_unusable_names():
+    assert parse_name("") is None and parse_name("...") is None
     assert parse_name(first="Jane", last="Doe").display == "jane doe"
+    assert parse_name(first="Jane Ann", last="Doe").middle == "ann"
+    assert parse_name(first="Md.", last="Rahim").first == "rahim"
+    two = parse_name(first="María", last="García López", country="ES")
+    assert (two.first, two.last) == ("maria", "garcia")
+    called = parse_name("Md. Shafiqul Islam", alias="Shafiq")
+    assert "shafiq islam" in readings(called, 0.05)
+    # Japanese kanji get Chinese readings, so every guess carries doubt.
+    assert parse_name("田中 太郎", country="JP").variants[0].penalty == 0.2
+    for raw in ("রহিম উদ্দিন", "محمد علي", "राहुल शर्मा", "גל כהן"):
+        with pytest.raises(NeedsLatinName):
+            parse_name(raw)
 
 
-def test_patterns_and_ranking():
-    name = parse_name("Jane Doe")
+def test_patterns_and_priors_by_company_size():
+    name = parse_name("Jane Mary Doe")
     assert which_patterns(name, "jdoe") == ["flast"]
-    assert which_patterns(name, "jane.doe") == ["first.last"]
-    ranked = rank_candidates(name, "acme.com")
-    assert [c.email for c in ranked[:3]] == ["jane.doe@acme.com", "jdoe@acme.com", "jane@acme.com"]
-    learned = rank_candidates(name, "acme.com", {"lastf": 3.0})
-    assert learned[0].email == "doej@acme.com" and learned[0].source == "learned_pattern"
-    published = rank_candidates(name, "acme.com", published={"jane_doe@acme.com"})
-    assert published[0].source == "published"
+    assert which_patterns(name, "janemarydoe") == ["firstmiddlelast"]
+    assert which_patterns(parse_name("Madonna"), "madonna") == ["first"]
+    for size, band in {
+        "": "51-200", "unknown": "51-200", "3": "1-10", "11-50 employees": "11-50",
+        "1,001-5,000": "1001-5000", "10k+": "5001-10000", "10,001+": "10001+", "25000": "10001+",
+    }.items():  # fmt: skip
+        assert size_band(size) == band, size
+    assert priors("1-10")["first"] == pytest.approx(0.71)
+    assert sum(priors("10001+", "finance", "JP").values()) == pytest.approx(1)
+    assert priors(country="Japan")["last.first"] > 3 * priors()["last.first"]
+
+
+def test_ranking_formula():
+    name = parse_name("Jane Doe")
+    ranked = rank_candidates(name, "acme.com", priors("10001+"))
+    assert [c.email for c in ranked] == ["jane.doe@acme.com", "jdoe@acme.com", "jane@acme.com"]
+    assert ranked[0].score == pytest.approx(0.6 * 0.56, abs=1e-3)
+    seen = rank_candidates(name, "acme.com", priors(), {"jane_doe@acme.com": 0.8})
+    assert (seen[0].email, seen[0].source) == ("jane_doe@acme.com", "published")
+    named = rank_candidates(name, "acme.com", priors(), {"jd77@acme.com": 1.0})
+    assert (named[0].email, named[0].score, named[0].pattern) == ("jd77@acme.com", 1.0, "other")
+
+
+def seen(pattern, person, months=0, source="verified_find"):
+    when = datetime.now(UTC) - timedelta(days=30.44 * months)
+    return Observation(pattern, person, source, when)
+
+
+def test_learning_blends_with_the_prior_and_ages():
+    prior = priors()
+    assert learn([], prior).probabilities == prior
+    one = learn([seen("lastf", "a")], prior)
+    assert one.probabilities["lastf"] == pytest.approx((1 + 3 * prior["lastf"]) / 4, abs=0.01)
+    same = learn([seen("lastf", "a"), seen("lastf", "a"), seen("lastf", "a")], prior)
+    assert same.people == 1  # one person three times is one observation
+    three = learn([seen("lastf", p) for p in "abc"], prior)
+    assert three.top == "lastf" and three.probabilities["lastf"] > 0.95
+    mixed = learn([seen("flast", "a", 18), seen("flast", "b", 18), seen("first", "c"),
+                   seen("first", "d", source="third_party")], prior)  # fmt: skip
+    assert mixed.probabilities["first"] == pytest.approx(1.6 / 2.6, abs=0.02)
+
+
+def test_a_newer_pattern_replaces_the_old_one():
+    old = [seen("flast", f"old{i}", 14) for i in range(6)]
+    new = [seen("first.last", f"new{i}") for i in range(3)]
+    learned = learn(old + new, priors())
+    assert learned.replaced == "flast" and learned.top == "first.last"
+    assert learned.probabilities["first.last"] > learned.probabilities["flast"]
 
 
 def test_domain_resolution():
@@ -78,7 +174,10 @@ def finder(server, **options):
 
 
 def test_finds_first_dot_last_with_one_check(server):
-    result = finder(server).find(PersonQuery(full_name="Jane Doe", domain="fixture.example.org"))
+    big = {"company_size": "10,001+"}
+    result = finder(server).find(
+        PersonQuery(full_name="Jane Doe", domain="fixture.example.org", extra=big)
+    )
     assert (result.status, result.sub_status) == ("valid", "smtp_accepted")
     assert result.billable and result.final and result.candidates_tried == 1
     assert result.email == "jane.doe@fixture.example.org"
@@ -108,18 +207,21 @@ def test_list_pairs_teach_the_pattern(server):
     results = finder(server).find_many(
         [
             PersonQuery(full_name="Bob Smith", email="smithb@people.example.org"),
+            PersonQuery(full_name="Tom Reed", email="reedt@people.example.org"),
+            PersonQuery(full_name="Ida Wood", email="woodi@people.example.org"),
             PersonQuery(full_name="Ann Lee", domain="people.example.org"),
         ]
     )
-    assert results[1].candidates[0]["email"] == "leea@people.example.org"
+    assert results[3].candidates[0]["email"] == "leea@people.example.org"
 
 
 def test_catch_all_domain_returns_best_guess_never_valid(server):
     result = finder(server).find(PersonQuery(full_name="Mary Major", domain="catchall.example.org"))
     # Spec CA-2/CA-3: a prior-only guess scores low, so it is risky, never valid.
     assert (result.status, result.sub_status) == ("risky", "catch_all_low_confidence")
-    assert result.email == "mary.major@catchall.example.org"
-    assert result.confidence == 11 and result.is_catch_all and not result.billable
+    assert result.email == "mmajor@catchall.example.org"
+    assert "employment_unconfirmed" in result.reasons
+    assert result.confidence == 17 and result.is_catch_all and not result.billable
     assert result.candidates_tried == 1
 
 
@@ -144,7 +246,8 @@ def test_published_address_on_catch_all_domain_gets_high_confidence(server):
     )
     assert result.email == "m.major@catchall.example.org"
     assert result.source == "published" and result.status == "accept_all"
-    assert result.confidence == 67  # 40 x 0.93 pattern + 30 published
+    assert result.confidence == 80  # 40 + 30 published by name + 10 seen there lately
+    assert result.evidence[0]["source_url"] == "https://catchall.example.org/team"
     evidence = web.collect("catchall.example.org")
     assert evidence.emails == {"m.major@catchall.example.org", "info@catchall.example.org"}
 
@@ -153,6 +256,7 @@ def test_published_address_on_catch_all_domain_gets_high_confidence(server):
     ("query", "status"),
     [
         (PersonQuery(company="Acme", domain="fixture.example.org"), "person_required"),
+        (PersonQuery(full_name="محمد علي", domain="fixture.example.org"), "latin_name_required"),
         (PersonQuery(full_name="Jane Doe", domain="gmail.com"), "personal_domain"),
         (PersonQuery(full_name="Jane Doe"), "domain_unresolved"),
         (PersonQuery(full_name="Jane Doe", domain="nowhere.example.org"), "no_mail_host"),
@@ -228,3 +332,95 @@ def test_company_name_domain_guess_requires_mail_and_matching_site(server):
     assert any(step.name == "domain_guess" for step in result.steps)
     no_web = Finder(verifier).find(PersonQuery(full_name="Jane Doe", company="People Logistics"))
     assert (no_web.status, no_web.sub_status) == ("not_found", "domain_unresolved")
+
+
+def site(pages):
+    """A fetcher that serves these paths of https://<domain>/ and 404s the rest."""
+
+    def fetch(url):
+        page = pages.get(url)
+        return page if isinstance(page, tuple) else (200, url, page) if page else (404, url, "")
+
+    return WebCollector(fetch=fetch)
+
+
+HOME = "https://people.example.org/"
+
+
+def test_hidden_addresses_are_ignored_and_pages_are_remembered():
+    page = """<title>People</title><!-- trap1@people.example.org -->
+      <script>var a = "trap2@people.example.org"</script>
+      <p style="display:none">trap3@people.example.org
+      <a href="mailto:trap4@people.example.org">x</a></p>
+      <div hidden><p>trap5@people.example.org</div>
+      <span class="sr-only">trap6@people.example.org</span>
+      <p>Write to office@people.example.org<br>or <a href="/press">press</a>"""
+    press = '<a href="mailto:j.doe@people.example.org?subject=hi"><b>Jane</b> Doe</a>'
+    evidence = site({HOME: page, HOME + "press": press}).collect("people.example.org")
+    assert evidence.emails == {"office@people.example.org", "j.doe@people.example.org"}
+    jane = next(s for s in evidence.sightings if s.label)
+    assert (jane.label, jane.source_type, jane.url) == ("Jane Doe", "press", HOME + "press")
+
+
+def test_website_that_moved_to_another_mail_domain(server):
+    from oikko_email.verification.smtp_fixture import fixture_lookup, fixture_routes
+
+    def lookup(domain):
+        if domain == "new-brand.test":
+            people = fixture_lookup("people.example.org")
+            return replace(people, routes=fixture_routes("people.example.org"))
+        return fixture_lookup(domain)
+
+    verifier = fixture_verifier(server)
+    verifier.routing = lookup
+    moved = (200, "https://www.new-brand.test/", "Write to office@new-brand.test")
+    web = site({"https://old-brand.test/": moved})
+    result = Finder(verifier, web=web).find(
+        PersonQuery(full_name="John Doe", domain="old-brand.test")
+    )
+    assert result.mail_domain == "new-brand.test"
+    assert any("forwards to new-brand.test" in step.detail for step in result.steps)
+    profile = (200, "https://www.facebook.com/people", "People Inc")
+    evidence = site({"https://old-brand.test/": profile}).collect("old-brand.test")
+    assert evidence.redirect_domain is None
+
+
+def test_people_who_share_a_name(server):
+    jane = {"full_name": "Jane Doe", "domain": "fixture.example.org"}
+    buyer, seller = {"title": "Buyer"}, {"title": "Account Manager"}
+    results = finder(server).find_many([PersonQuery(**jane, extra=e) for e in (buyer, seller)])
+    assert [r.sub_status for r in results] == ["ambiguous_person"] * 2
+    assert results[0].email is None and results[0].candidates == []
+    # The same row twice is one person, as is one profile with two titles.
+    again = finder(server).find_many([PersonQuery(**jane, extra=buyer)] * 2)
+    assert [r.status for r in again] == ["valid", "valid"]
+    profile = {"linkedin_url": "https://linkedin.com/in/jane"}
+    same = [PersonQuery(**jane, extra={**e, **profile}) for e in (buyer, seller)]
+    assert [r.status for r in finder(server).find_many(same)] == ["valid", "valid"]
+    # An address published next to the name settles it.
+    page = '<a href="mailto:jane.doe@fixture.example.org">Jane Doe</a>'
+    web = site({"https://fixture.example.org/": page})
+    queries = [PersonQuery(**jane, extra=e) for e in (buyer, seller)]
+    assert [r.status for r in finder(server, web=web).find_many(queries)] == ["valid", "valid"]
+
+
+@pytest.mark.parametrize(
+    ("title", "found"),
+    [("Truck Driver", False), ("Cashier", False), ("Driver Manager", True),
+     ("Owner / Driver", True), ("Server Engineer", True), ("Delivery Driver", False),
+     ("CEO", True), ("", True)],
+)  # fmt: skip
+def test_jobs_without_a_mailbox(server, title, found):
+    query = PersonQuery(full_name="Jane Doe", domain="fixture.example.org", extra={"title": title})
+    before = server.sessions
+    result = finder(server).find(query)
+    assert (result.status == "valid") is found
+    if not found:
+        assert result.sub_status == "no_work_email_likely"
+        assert server.sessions - before <= 1  # the domain was checked, no person was
+
+
+def test_benchmark_people_do_not_get_worse():
+    report = run_finder_benchmark(Path(__file__).parent / "fixtures" / "finder_people.csv")
+    assert report["wrong_person"] == []
+    assert report["found"] >= 47 and report["probes"] <= 150

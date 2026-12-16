@@ -1,0 +1,55 @@
+full_name,company_size,title,country,alias,domain,mailbox,group
+Jane Doe,,,,,acme-a.example,jdoe,common
+John Smith,,,,,acme-a.example,jsmith,common
+Rita Roe,,,,,acme-a.example,rroe,common
+Alan Poe,,,,,acme-a.example,apoe,common
+Emma Stone,11-50,,,,small-b.example,emma,common
+Noah Clark,11-50,,,,small-b.example,noah,common
+Olivia Hill,11-50,,,,small-b.example,olivia,common
+Liam Young,10001+,,,,large-c.example,liam.young,common
+Ava King,10001+,,,,large-c.example,ava.king,common
+Mia Scott,10001+,,,,large-c.example,mia.scott,common
+Lucas Green,51-200,,,,mid-d.example,lgreen,common
+Ella Baker,51-200,,,,mid-d.example,ebaker,common
+Henry Adams,501-1000,,,,mid-e.example,henry.adams,common
+Grace Nelson,501-1000,,,,mid-e.example,grace.nelson,common
+Jack Carter,1-10,,,,tiny-f.example,jack,common
+Amelia Reed,1-10,,,,tiny-g.example,amelia,common
+Owen Price,51-200,,,,odd-h.example,priceo,rare pattern
+Ruby Ward,51-200,,,,odd-h.example,wardr,rare pattern
+Max Hart,201-500,,,,odd-i.example,max_hart,rare pattern
+Md. Rahim Uddin,51-200,,BD,,dhaka-a.example,rahim.uddin,muhammad prefix
+Md Karim Hossain,51-200,,BD,,dhaka-a.example,karim.hossain,muhammad prefix
+Mohammad Arif Khan,51-200,,BD,,dhaka-b.example,arif.khan,muhammad prefix
+Mohd. Tanvir Islam,51-200,,BD,,dhaka-b.example,tanvir.islam,muhammad prefix
+Mohammed Ali,51-200,,,,gulf-c.example,mohammed.ali,arabic spelling
+Yousef Haddad,51-200,,,,gulf-d.example,yhaddad,arabic spelling
+Abdul Rahman Chowdhury,51-200,,BD,,gulf-e.example,abdulrahman.chowdhury,arabic spelling
+Ahmed Al-Rashid,51-200,,,,gulf-f.example,arashid,particle
+María García López,51-200,,ES,,madrid-a.example,mgarcia,two surnames
+José Martínez Ruiz,51-200,,ES,,madrid-a.example,jmartinez,two surnames
+Carlos Hernández Torres,51-200,,MX,,mexico-b.example,carlos.hernandez,two surnames
+João Silva Santos,51-200,,BR,,brasil-c.example,joao.santos,two surnames
+Wang Wei,51-200,,CN,,beijing-a.example,wei.wang,family name first
+Kim Min Jun,51-200,,KR,,seoul-b.example,mj.kim,family name first
+Tanaka Taro,51-200,,JP,,tokyo-c.example,taro.tanaka,family name first
+Li Na,51-200,,CN,,beijing-d.example,nli,family name first
+Bob Miller,51-200,,,,nick-a.example,robert.miller,nickname
+William Turner,51-200,,,,nick-b.example,bill.turner,nickname
+Robert (Bob) Evans,51-200,,,,nick-c.example,bevans,nickname
+Md. Shafiqul Islam,51-200,,BD,Shafiq,nick-d.example,shafiq.islam,nickname
+Eng. Omar Farouk,51-200,,,,title-a.example,ofarouk,title
+"Sarah Lane, MD",51-200,,,,title-b.example,slane,title
+Prof. Dr. Hans Müller,51-200,,DE,,title-c.example,hmueller,title
+Ludwig van Beethoven,51-200,,DE,,part-a.example,ludwig.vanbeethoven,particle
+Anna de la Cruz,51-200,,,,part-b.example,adelacruz,particle
+Madonna,1-10,,,,single-a.example,madonna,single name
+Sukarno,11-50,,ID,,single-b.example,sukarno,single name
+Иван Петров,51-200,,RU,,moscow-a.example,ipetrov,other script
+Γιώργος Παπαδάκης,51-200,,GR,,athens-b.example,giorgos.papadakis,other script
+김민준,51-200,,KR,,seoul-c.example,minjun.kim,other script
+Seán O'Brien,51-200,,IE,,irish-a.example,sobrien,common
+Jean-Pierre Dubois,51-200,,FR,,paris-a.example,jp.dubois,hyphen
+Anne-Marie Laurent,51-200,,FR,,paris-b.example,annemarie.laurent,hyphen
+Nobody Here,51-200,,,,acme-a.example,,no mailbox
+Ghost Person,11-50,,,,small-b.example,,no mailbox

@@ -122,6 +122,7 @@ needs its own worker: `uv run --locked python -m oikko_email.jobs.worker`.
 uv run --locked pytest
 uv run --locked ruff check .
 uv run --locked ruff format --check .
+uv run --locked oikko-email benchmark --finder tests/fixtures/finder_people.csv
 npm --prefix frontend test
 ```
 
