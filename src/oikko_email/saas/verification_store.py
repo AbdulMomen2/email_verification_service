@@ -429,10 +429,12 @@ def claim_task(store, name: str, every_s: float) -> bool:
 
 def purge(store, history_months: int) -> None:
     """Hourly housekeeping: expired cache rows, finished lookups, old attempt history."""
+    from oikko_email.saas.audit_store import purge_audit
     from oikko_email.saas.verifier_store import PostgresVerifierCache
 
     PostgresVerifierCache(store, "").purge_expired()
     with store.connect() as connection:
         connection.execute("DELETE FROM lookup_requests WHERE expires_at <= now()")
+        purge_audit(connection)
         ensure_partitions(connection)
         drop_old_partitions(connection, history_months)

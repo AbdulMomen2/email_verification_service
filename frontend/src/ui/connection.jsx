@@ -63,7 +63,7 @@ export function ServiceBar() {
   if (!text) return null;
   return (
     <div role="status" className="shrink-0 border-b border-amber-500/30 bg-amber-500/10 px-4 py-1.5 text-[13px] text-amber-900 dark:text-amber-200">
-      {text} <a href="#/health" className="font-medium underline underline-offset-2">View status</a>
+      {text} <a href="#/health" className="font-medium underline underline-offset-2">Mail health</a>
     </div>
   );
 }

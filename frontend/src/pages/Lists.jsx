@@ -115,13 +115,13 @@ export default function Lists() {
   ];
   return (
     <>
-      <PageHeader title="Contact lists" description="Prospect files with every original column. Edit contacts, run verification and attach lists to campaigns."
+      <PageHeader title="Contact lists"
         actions={<Button variant="primary" onClick={() => setUpload(true)}>Upload list</Button>} />
       <ErrorNote error={error} onRetry={reload} />
       <Card padded={false}>
         {!data ? <Loading /> : (
           <Table columns={columns} rows={data} rowKey={list => list.id} onRowClick={list => go(`#/lists/${list.id}`)}
-            empty={<Empty title="No lists yet" action={<Button variant="primary" onClick={() => setUpload(true)}>Upload your first list</Button>}>Upload a CSV of prospects. Oikko keeps company, website and location columns for your campaign file.</Empty>} />
+            empty={<Empty title="No lists yet" action={<Button variant="primary" onClick={() => setUpload(true)}>Upload list</Button>}></Empty>} />
         )}
       </Card>
       <UploadListDialog open={upload} onClose={() => setUpload(false)} />

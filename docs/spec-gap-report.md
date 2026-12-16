@@ -48,6 +48,14 @@ These rows replace the state shown in the other tables of this report.
 | CACHE-2 pre-send check | ✅ | `pre_send` / `max_age_days` on `/verify` and `/list-jobs`, MCP and the web app |
 | API-9 billing of re-checks | 🟡 | Re-checks inside the TTL and repeated retries are free; duplicates inside a job still count |
 
+## Web app (December 17, 2026)
+
+| ID | Now | Where |
+|---|---|---|
+| SEC-2 audit log | ✅ | `saas/audit_store.py`, `GET /activity`: sign-in, password, lists, exports, deletions, blocks, bounces. Never stores an address. Stdio and `/mcp` tool calls are not recorded yet. |
+| Mail health history | ✅ | `saas/health_store.py`, `GET`/`POST /probe/runs`: hourly and on demand, kept 90 days |
+| Results API | ✅ | `saas/result_filter.py`: one set of filters and sorts for list rows and lookups; export, block and delete take a filter as well as ids |
+
 ## Decisions recorded (December 16, 2026)
 
 | Spec item | Decision |

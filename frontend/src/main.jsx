@@ -23,7 +23,7 @@ import Shell, { ScrollPage } from "./ui/Shell.jsx";
 import "./styles.css";
 
 const TITLES = {
-  find: "Find", verify: "Verify", jobs: "Lists", suppression: "Blocked", usage: "Usage", health: "System status", settings: "Settings",
+  find: "Find", verify: "Verify", jobs: "Lists", suppression: "Blocked", usage: "Usage", health: "Mail health", settings: "Settings",
   overview: "Campaigns", lists: "Contact lists", runs: "Runs", evidence: "Evidence", campaigns: "Campaigns",
 };
 
@@ -56,10 +56,10 @@ function Page({ route, user, onUser, features }) {
   let page = null;
   if (section === "suppression") page = <Suppression />;
   if (section === "usage") page = <Usage route={route} />;
-  if (section === "health") page = <Health />;
-  if (section === "settings") page = <Settings user={user} onUser={onUser} features={features} />;
+  if (section === "health") page = <Health route={route} />;
+  if (section === "settings") page = <Settings route={route} user={user} onUser={onUser} features={features} />;
   if (features.campaigns) {
-    if (section === "overview") page = <Overview user={user} />;
+    if (section === "overview") page = <Overview />;
     if (section === "lists") page = id ? <ListDetail id={id} tab={tab || "contacts"} /> : <Lists />;
     if (section === "runs") page = id ? <RunDetail id={id} /> : <Runs />;
     if (section === "evidence") page = <Evidence />;

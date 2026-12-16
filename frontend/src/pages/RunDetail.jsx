@@ -98,7 +98,7 @@ export default function RunDetail({ id }) {
 
       <div className="grid gap-6 lg:grid-cols-5">
         <div className="min-w-0 space-y-6 lg:col-span-3">
-          <Card title="What is holding rows back" subtitle="Each Review row is counted under its main blocker. Fix the biggest group first.">
+          <Card title="What is holding rows back" subtitle="Each Review row is counted under its main blocker.">
             {!done ? <p className="text-sm text-slate-500">Available when the run completes.</p> : blockers.length === 0 ? <p className="text-sm text-slate-500">Nothing is in review.</p> : (
               <ul className="space-y-4">
                 {blockers.sort((a, b) => b.count - a.count).map(blocker => (
@@ -136,7 +136,7 @@ export default function RunDetail({ id }) {
         </div>
         <div className="min-w-0 space-y-6 lg:col-span-2">
           {done && summary && (
-            <Card title="What to do next" subtitle="Unique addresses, grouped by who can unblock them. Spend verification credits only on the first group.">
+            <Card title="What to do next" subtitle="Unique addresses, grouped by who can unblock them.">
               <Holds items={summary.groups} />
               {dnsGroup?.count > 0 && (
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">

@@ -21,12 +21,14 @@ from oikko_email import settings
 from oikko_email.api.request_body import read_bounded_body
 from oikko_email.finder.engine import PersonQuery
 from oikko_email.ingest import IngestError, Mapping, detect_mapping, read_table
-from oikko_email.pipeline.export import stream_csv
+from oikko_email.pipeline.export import csv_lines, stream_csv
 from oikko_email.pipeline.lookups import new_request_id
 from oikko_email.pipeline.store import ListStore
+from oikko_email.saas.audit_store import ACTIONS, AuditStore
+from oikko_email.saas.health_store import HealthStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
-from oikko_email.saas.verification_store import AttemptStore
+from oikko_email.saas.verification_store import AttemptStore, claim_task
 from oikko_email.verification.address import inspect_address
 
 MAX_IMPORT = 64 * 1024 * 1024
@@ -216,6 +218,18 @@ def create_services_router(
     router = APIRouter(prefix=prefix, tags=tags or ["Finder and verifier"])
     Tenant = Annotated[str, Depends(tenant_of)]
 
+    def recorder(request: Request, tenant: Tenant) -> Callable:
+        """Writes to the workspace's activity log on behalf of whoever sent the request."""
+
+        def record(action: str, target: str = "", count: int | None = None) -> None:
+            if services.store is not None:
+                actor = getattr(request.state, "actor", "API")
+                AuditStore(services.store, tenant).add(actor, action, target, count)
+
+        return record
+
+    Audit = Annotated[Callable, Depends(recorder)]
+
     def lists() -> ListStore:
         if services.store is None:
             raise HTTPException(503, "List jobs need the PostgreSQL job database")
@@ -288,7 +302,7 @@ def create_services_router(
         return payload
 
     @router.post("/bounces", operation_id="recordBounces")
-    async def bounces(body: BouncesIn, tenant: Tenant) -> dict:
+    async def bounces(body: BouncesIn, tenant: Tenant, audit: Audit) -> dict:
         if services.store is None:
             raise HTTPException(503, "Bounce feedback needs the job database")
         from oikko_email.saas.verifier_store import PostgresVerifierCache
@@ -301,6 +315,7 @@ def create_services_router(
         added = await run_in_threadpool(
             PostgresVerifierCache(services.store, tenant).add_bounces, normalized, "api"
         )
+        await run_in_threadpool(audit, "bounces_reported", "", added)
         return {"recorded": added, "ignored": len(body.emails) - len(normalized)}
 
     def all_lookups(tenant: str, kind: str | None, filters: FilterIn, ids: list[str] | None):
@@ -368,7 +383,7 @@ def create_services_router(
 
     @router.get("/lookups/export", operation_id="exportLookups")
     async def export_lookups(
-        tenant: Tenant, query: Annotated[LookupExportIn, Query()]
+        tenant: Tenant, query: Annotated[LookupExportIn, Query()], audit: Audit
     ) -> StreamingResponse:
         database()
         columns = (
@@ -378,6 +393,8 @@ def create_services_router(
         )
         ids = query.ids.split(",") if query.ids else None
         found = await run_in_threadpool(lambda: list(all_lookups(tenant, query.kind, query, ids)))
+        target = "Email checks" if query.kind == "verify" else "Email searches"
+        await run_in_threadpool(audit, "results_exported", target, len(found))
         table = [[item["query"].get(column, "") for column in columns] for item in found]
         results = ((index, item["result"]) for index, item in enumerate(found))
         return StreamingResponse(
@@ -387,21 +404,23 @@ def create_services_router(
         )
 
     @router.post("/lookups/delete", operation_id="deleteLookups")
-    async def delete_lookups(body: LookupSelection, tenant: Tenant) -> dict:
+    async def delete_lookups(body: LookupSelection, tenant: Tenant, audit: Audit) -> dict:
         database()
         filters = (body.matching or FilterIn()).to_filter()
-        return {
-            "deleted": await run_in_threadpool(
-                services.lookups().store.delete, tenant, body.kind, filters, body.ids
-            )
-        }
+        deleted = await run_in_threadpool(
+            services.lookups().store.delete, tenant, body.kind, filters, body.ids
+        )
+        await run_in_threadpool(audit, "results_deleted", "", deleted)
+        return {"deleted": deleted}
 
     @router.post("/lookups/block", operation_id="blockLookups")
-    async def block_lookups(body: LookupSelection, tenant: Tenant) -> dict:
+    async def block_lookups(body: LookupSelection, tenant: Tenant, audit: Audit) -> dict:
         """Add the addresses of these results to the workspace's blocked list."""
         database()
         chosen = all_lookups(tenant, body.kind, body.matching or FilterIn(), body.ids)
-        return await run_in_threadpool(lambda: block(tenant, (i["result"] for i in chosen)))
+        done = await run_in_threadpool(lambda: block(tenant, (i["result"] for i in chosen)))
+        await run_in_threadpool(audit, "addresses_blocked", "", done["added"])
+        return done
 
     @router.get("/lookups/{request_id}", operation_id="getLookup")
     async def lookup(request_id: str, tenant: Tenant) -> dict:
@@ -425,13 +444,15 @@ def create_services_router(
         return {"email": address, "attempts": attempts}
 
     @router.post("/suppressions", operation_id="suppressEmails")
-    async def suppress(body: SuppressIn, tenant: Tenant) -> dict:
+    async def suppress(body: SuppressIn, tenant: Tenant, audit: Audit) -> dict:
         """Opt-outs, complaints and spam traps: never verified, found or exported again,
         in any workspace. Only a salted hash is stored."""
         database()
-        return await run_in_threadpool(
+        done = await run_in_threadpool(
             SuppressionStore(services.store).add, body.emails, body.reason, f"api:{tenant}"
         )
+        await run_in_threadpool(audit, "opt_outs_added", body.reason, done["added"])
+        return done
 
     # ----- finder ------------------------------------------------------------
 
@@ -496,7 +517,7 @@ def create_services_router(
         }
 
     @router.post("/list-jobs", status_code=201, operation_id="createListJob")
-    async def create_job(body: JobIn, tenant: Tenant) -> dict:
+    async def create_job(body: JobIn, tenant: Tenant, audit: Audit) -> dict:
         store = lists()
         imported = await run_in_threadpool(store.get_import, tenant, body.import_id)
         if imported is None:
@@ -521,7 +542,7 @@ def create_services_router(
         if body.job_type == "find_missing" and not (mapping.can_find and mapping.can_verify):
             raise HTTPException(422, "Map email, person name and company columns")
         name = body.name or imported["filename"] or "Untitled list"
-        return await run_in_threadpool(
+        job = await run_in_threadpool(
             store.create_job,
             tenant,
             body.import_id,
@@ -531,6 +552,8 @@ def create_services_router(
             name,
             {"max_age_days": max_age} if (max_age := body.freshness()) is not None else {},
         )
+        await run_in_threadpool(audit, "list_created", job["name"], job["total"])
+        return job
 
     @router.get("/list-jobs", operation_id="listListJobs")
     async def list_jobs(tenant: Tenant) -> list[dict]:
@@ -547,20 +570,24 @@ def create_services_router(
         return await owned(tenant, job_id)
 
     @router.patch("/list-jobs/{job_id}", operation_id="renameListJob")
-    async def rename_job(job_id: UUID, body: JobPatch, tenant: Tenant) -> dict:
+    async def rename_job(job_id: UUID, body: JobPatch, tenant: Tenant, audit: Audit) -> dict:
         name = body.name.strip()
         if not name:
             raise HTTPException(422, "Enter a name")
         await run_in_threadpool(lists().rename, tenant, job_id, name)
-        return await owned(tenant, job_id)
+        job = await owned(tenant, job_id)
+        await run_in_threadpool(audit, "list_renamed", name)
+        return job
 
     @router.post("/list-jobs/{job_id}/resume", operation_id="resumeListJob")
-    async def resume_job(job_id: UUID, tenant: Tenant) -> dict:
+    async def resume_job(job_id: UUID, tenant: Tenant, audit: Audit) -> dict:
         """Continue a stopped or failed list, or check its unknown rows again."""
         await owned(tenant, job_id)
         if await run_in_threadpool(lists().resume, tenant, job_id) is None:
             raise HTTPException(409, "Every row in this list already has a final result")
-        return await owned(tenant, job_id)
+        job = await owned(tenant, job_id)
+        await run_in_threadpool(audit, "list_resumed", job["name"])
+        return job
 
     @router.get("/list-jobs/{job_id}/events", operation_id="streamListJob")
     async def events(job_id: UUID, tenant: Tenant, request: Request) -> StreamingResponse:
@@ -617,15 +644,17 @@ def create_services_router(
         return await run_in_threadpool(lists().facets, tenant, job_id, page.to_filter())
 
     @router.post("/list-jobs/{job_id}/block", operation_id="blockListJobRows")
-    async def block_rows(job_id: UUID, body: RowSelection, tenant: Tenant) -> dict:
+    async def block_rows(job_id: UUID, body: RowSelection, tenant: Tenant, audit: Audit) -> dict:
         """Add the addresses of these rows to the workspace's blocked list."""
-        await owned(tenant, job_id)
+        job = await owned(tenant, job_id)
         chosen = all_rows(tenant, job_id, body.matching or FilterIn(), body.rows)
-        return await run_in_threadpool(lambda: block(tenant, (row["result"] for row in chosen)))
+        done = await run_in_threadpool(lambda: block(tenant, (row["result"] for row in chosen)))
+        await run_in_threadpool(audit, "addresses_blocked", job["name"], done["added"])
+        return done
 
     @router.get("/list-jobs/{job_id}/export", operation_id="exportListJob")
     async def export(
-        job_id: UUID, tenant: Tenant, query: Annotated[RowExportIn, Query()]
+        job_id: UUID, tenant: Tenant, query: Annotated[RowExportIn, Query()], audit: Audit
     ) -> StreamingResponse:
         job = await owned(tenant, job_id)
         numbers = [int(number) for number in query.rows.split(",")] if query.rows else None
@@ -636,6 +665,12 @@ def create_services_router(
         results = (
             (row["row_no"], row["result"]) for row in all_rows(tenant, job_id, query, numbers)
         )
+        exported = (
+            len(numbers)
+            if numbers
+            else await run_in_threadpool(lists().count_rows, tenant, job_id, query.to_filter())
+        )
+        await run_in_threadpool(audit, "list_exported", job["name"], exported)
         suffix = "-" + re.sub(r"[^a-z_]+", "-", query.status) if query.status else ""
         filename = f"oikko-{job['job_type']}-{job['id'][:8]}{suffix}.csv"
         return StreamingResponse(
@@ -645,15 +680,18 @@ def create_services_router(
         )
 
     @router.post("/list-jobs/{job_id}/cancel", status_code=204, operation_id="cancelListJob")
-    async def cancel(job_id: UUID, tenant: Tenant) -> None:
-        await owned(tenant, job_id)
+    async def cancel(job_id: UUID, tenant: Tenant, audit: Audit) -> None:
+        job = await owned(tenant, job_id)
         if not await run_in_threadpool(lists().cancel, tenant, job_id):
             raise HTTPException(409, "The job is no longer running")
+        await run_in_threadpool(audit, "list_stopped", job["name"])
 
     @router.delete("/list-jobs/{job_id}", status_code=204, operation_id="deleteListJob")
-    async def delete(job_id: UUID, tenant: Tenant) -> None:
+    async def delete(job_id: UUID, tenant: Tenant, audit: Audit) -> None:
+        job = await owned(tenant, job_id)
         if not await run_in_threadpool(lists().delete, tenant, job_id):
             raise HTTPException(404, "Job not found")
+        await run_in_threadpool(audit, "list_deleted", job["name"], job["processed"])
 
     # ----- system ------------------------------------------------------------
 
@@ -670,6 +708,50 @@ def create_services_router(
             if services.store is not None
             else [],
         }
+
+    @router.get("/probe/runs", operation_id="listHealthRuns")
+    async def health_runs(tenant: Tenant, days: Annotated[int, Query(ge=1, le=90)] = 7) -> dict:
+        """Mail health over time: the score of each run and what changed."""
+        database()
+        return await run_in_threadpool(HealthStore(services.store).history, services.mode, days)
+
+    @router.post("/probe/runs", status_code=201, operation_id="runHealthCheck")
+    async def run_health_now(tenant: Tenant, audit: Audit) -> dict:
+        """Run every check now. The checks are shared by all workspaces on this server."""
+        from oikko_email.pipeline.maintenance import run_health
+
+        database()
+        if not await run_in_threadpool(claim_task, services.store, "health_manual", 60):
+            raise HTTPException(429, "The checks ran less than a minute ago. Try again shortly.")
+        await threaded(run_health, services, "manual")
+        await run_in_threadpool(audit, "health_checked")
+        return await run_in_threadpool(HealthStore(services.store).history, services.mode, 7)
+
+    @router.get("/activity", operation_id="listActivity")
+    async def activity(
+        tenant: Tenant,
+        action: Literal[("", *ACTIONS)] = "",  # type: ignore[valid-type]
+        offset: Annotated[int, Query(ge=0)] = 0,
+        limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    ) -> dict:
+        """Who did what in this workspace, newest first."""
+        database()
+        return await run_in_threadpool(
+            AuditStore(services.store, tenant).search, action, offset, limit
+        )
+
+    @router.get("/activity/export", operation_id="exportActivity")
+    async def export_activity(
+        tenant: Tenant,
+        action: Literal[("", *ACTIONS)] = "",  # type: ignore[valid-type]
+    ) -> StreamingResponse:
+        database()
+        events = AuditStore(services.store, tenant).export(action)
+        return StreamingResponse(
+            csv_lines(["at", "who", "action", "target", "count"], events),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="oikko-activity.csv"'},
+        )
 
     @router.get("/usage", operation_id="getUsage")
     async def usage(tenant: Tenant, days: Annotated[int, Query(ge=1, le=365)] = 30) -> dict:

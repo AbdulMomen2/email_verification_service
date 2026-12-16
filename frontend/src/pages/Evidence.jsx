@@ -87,15 +87,12 @@ export default function Evidence() {
   ];
   return (
     <>
-      <PageHeader title="Mailbox evidence" description="Results from your email verifier. Each address keeps its source, check date and expiry; the newest unexpired result is used."
+      <PageHeader title="Mailbox evidence"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>Import results</Button>} />
-      <div className="mb-6"><Notice tone="blue" title="Why evidence matters">
-        DNS shows a domain accepts mail; only a mailbox check shows the person’s address exists. Oikko never releases a Target without fresh, confirmed evidence.
-      </Notice></div>
       <ErrorNote error={error} onRetry={reload} />
       <Card padded={false}>
         {!data ? <Loading /> : <Table columns={columns} rows={data} rowKey={row => row.id}
-          empty={<Empty title="No evidence imported" action={<Button variant="primary" onClick={() => setOpen(true)}>Import results</Button>}>Run verification, download “needs verification”, check it with your verifier, then import the results here.</Empty>} />}
+          empty={<Empty title="No evidence imported" action={<Button variant="primary" onClick={() => setOpen(true)}>Import results</Button>}></Empty>} />}
       </Card>
       <ImportDialog open={open} onClose={() => setOpen(false)} onDone={reload} />
       <Confirm open={!!remove} onClose={() => setRemove(null)} title="Delete this evidence import?"

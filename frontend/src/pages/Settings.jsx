@@ -1,73 +1,162 @@
+import { Download } from "lucide-react";
 import { useState } from "react";
-import { api } from "../lib/api.js";
-import { Badge, Button, Card, Field, Input, PageHeader, useLoad, useToast } from "../ui/kit.jsx";
+import { api, download } from "../lib/api.js";
+import { ago, date, number } from "../lib/format.js";
+import { setQuery } from "../lib/router.js";
+import { Badge, Button, Card, cx, Empty, ErrorNote, Field, Input, PageHeader, Pagination, Select, Skeleton, Table, useLoad, useToast } from "../ui/kit.jsx";
 
-function Form({ title, subtitle, children, onSubmit, busy, label = "Save" }) {
+const SECTIONS = [["account", "Account"], ["workspace", "Workspace"], ["activity", "Activity log"]];
+const ACTIONS = {
+  sign_in: "Signed in", password_changed: "Changed password", workspace_updated: "Changed workspace settings",
+  list_created: "Created list", list_renamed: "Renamed list", list_stopped: "Stopped list", list_resumed: "Resumed list", list_deleted: "Deleted list", list_exported: "Exported list",
+  results_exported: "Exported results", results_deleted: "Deleted results", addresses_blocked: "Blocked addresses", addresses_unblocked: "Unblocked addresses",
+  blocked_exported: "Exported blocked list", bounces_reported: "Reported bounces", opt_outs_added: "Added opt-outs", health_checked: "Ran mail health checks",
+};
+
+export default function Settings({ route, user, onUser, features }) {
+  const sections = features.campaigns ? [...SECTIONS, ["profiles", "Campaign profiles"]] : SECTIONS;
+  const section = sections.some(([key]) => key === route.id) ? route.id : "account";
   return (
-    <Card title={title} subtitle={subtitle}>
-      <form onSubmit={onSubmit} className="space-y-4">
-        {children}
-        <Button type="submit" variant="primary" busy={busy}>{label}</Button>
-      </form>
+    <div className="gap-8 lg:flex">
+      <nav aria-label="Settings" className="mb-5 flex gap-1 overflow-x-auto lg:mb-0 lg:w-44 lg:shrink-0 lg:flex-col">
+        {sections.map(([key, label]) => (
+          <a key={key} href={`#/settings/${key}`} aria-current={section === key ? "page" : undefined}
+            className={cx("whitespace-nowrap rounded-lg px-3 py-2 text-sm font-medium transition-colors", section === key ? "bg-raised text-ink" : "text-muted hover:bg-raised hover:text-ink")}>{label}</a>
+        ))}
+      </nav>
+      <div className="min-w-0 flex-1">
+        <PageHeader title={sections.find(([key]) => key === section)[1]} actions={section === "activity" && <ExportActivity action={route.query.action} />} />
+        {section === "account" && <Account user={user} onUser={onUser} />}
+        {section === "workspace" && <Workspace user={user} onUser={onUser} features={features} />}
+        {section === "activity" && <Activity route={route} />}
+        {section === "profiles" && <Profiles />}
+      </div>
+    </div>
+  );
+}
+
+// A form that validates, saves, and shows the failure next to what caused it.
+function Form({ title, subtitle, label, initial, check, save, saved, children }) {
+  const toast = useToast();
+  const [values, setValues] = useState(initial);
+  const [errors, setErrors] = useState({});
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const bind = name => ({ name, value: values[name], "aria-invalid": Boolean(errors[name]), onChange: event => { setValues({ ...values, [name]: event.target.value }); setErrors({ ...errors, [name]: undefined }); } });
+  async function submit(event) {
+    event.preventDefault();
+    const found = check(values);
+    setErrors(found);
+    const [first] = Object.keys(found);
+    if (first) return event.currentTarget.elements[first]?.focus();
+    setBusy(true);
+    setError(null);
+    try {
+      await save(values);
+      toast.success(saved);
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setBusy(false);
+    }
+    return undefined;
+  }
+  return (
+    <Card title={title} subtitle={subtitle} className="max-w-xl">
+      <form onSubmit={submit} noValidate className="space-y-4">{children(bind, errors)}<ErrorNote error={error} /><Button type="submit" variant="primary" busy={busy}>{label}</Button></form>
     </Card>
   );
 }
 
-export default function Settings({ user, onUser, features }) {
-  const toast = useToast();
-  const profiles = useLoad(() => (features.campaigns ? api("/profiles") : Promise.resolve([])), [features.campaigns]);
-  const [name, setName] = useState(user.name);
-  const [workspace, setWorkspace] = useState({ name: user.workspace_name, sending_domain: user.sending_domain || "" });
-  const [password, setPassword] = useState({ current: "", new: "" });
-  const [busy, setBusy] = useState("");
-
-  const run = (key, action, message) => async event => {
-    event.preventDefault();
-    setBusy(key);
-    try {
-      await action();
-      toast.success(message);
-      await onUser();
-    } catch (error) {
-      toast.error(error.message);
-    } finally {
-      setBusy("");
-    }
-  };
+function Account({ user, onUser }) {
   return (
-    <>
-      <PageHeader title="Settings" />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Form title="Your profile" label="Save profile" subtitle={user.email} busy={busy === "me"}
-          onSubmit={run("me", () => api("/me", { method: "PATCH", body: { name } }), "Profile saved")}>
-          <Field label="Name">{id => <Input id={id} required value={name} onChange={event => setName(event.target.value)} />}</Field>
-        </Form>
-        <Form title="Workspace" label="Save workspace" busy={busy === "ws"}
-          onSubmit={run("ws", () => api("/workspace", { method: "PATCH", body: workspace }), "Workspace saved")}>
-          <Field label="Workspace name">{id => <Input id={id} required value={workspace.name} onChange={event => setWorkspace({ ...workspace, name: event.target.value })} />}</Field>
-          {features.campaigns && <Field label="Default sending domain" hint="Use a separate domain with SPF, DKIM and DMARC configured.">{id => <Input id={id} value={workspace.sending_domain} placeholder="mail.yourcompany.com" onChange={event => setWorkspace({ ...workspace, sending_domain: event.target.value })} />}</Field>}
-        </Form>
-        <Form title="Change password" subtitle="You’ll be signed out on every device." label="Change password" busy={busy === "pw"}
-          onSubmit={run("pw", () => api("/me/password", { method: "POST", body: password }), "Password changed. Sign in with the new one.")}>
-          <Field label="Current password">{id => <Input id={id} type="password" autoComplete="current-password" required value={password.current} onChange={event => setPassword({ ...password, current: event.target.value })} />}</Field>
-          <Field label="New password" hint="At least 10 characters.">{id => <Input id={id} type="password" autoComplete="new-password" minLength={10} required value={password.new} onChange={event => setPassword({ ...password, new: event.target.value })} />}</Field>
-        </Form>
-        {features.campaigns && <Card title="Campaign profiles" subtitle="Versioned rules. Changing a rule creates a new version; old runs keep theirs.">
-          <ul className="space-y-4">
-            {(profiles.data || []).map(profile => (
-              <li key={profile.name}>
-                <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-semibold">{profile.name}</span><Badge tone="violet">{profile.version}</Badge></div>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">{profile.description}</p>
-                <div className="mt-2 flex flex-wrap gap-1.5">
-                  <Badge tone={profile.allow_role_based ? "green" : "amber"}>Roles {profile.allow_role_based ? "allowed" : "held"}</Badge>
-                  <Badge tone={profile.allow_free_email ? "green" : "amber"}>Free email {profile.allow_free_email ? "allowed" : "held"}</Badge>
-                  <Badge>Min fit {profile.minimum_score}</Badge>
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Card>}
-      </div>
-    </>
+    <div className="space-y-5">
+      <Form title="Profile" subtitle={user.email} label="Save profile" saved="Profile saved" initial={{ name: user.name }} check={values => (values.name.trim() ? {} : { name: "Enter your name" })}
+        save={async values => { await api("/me", { method: "PATCH", body: { name: values.name.trim() } }); await onUser(); }}>
+        {(bind, errors) => <Field label="Name" error={errors.name}>{id => <Input id={id} autoComplete="name" maxLength={120} {...bind("name")} />}</Field>}
+      </Form>
+      <Form title="Password" subtitle="Changing it signs you out on every device." label="Change password" saved="Password changed. Sign in with the new one." initial={{ current: "", new: "" }}
+        check={values => ({ ...(!values.current && { current: "Enter your current password" }), ...(values.new.length < 10 && { new: "Use at least 10 characters" }) })}
+        save={async values => { await api("/me/password", { method: "POST", body: values }); await onUser(); }}>
+        {(bind, errors) => (
+          <>
+            <input type="email" name="username" autoComplete="username" value={user.email} readOnly hidden />
+            <Field label="Current password" error={errors.current}>{id => <Input id={id} type="password" autoComplete="current-password" {...bind("current")} />}</Field>
+            <Field label="New password" hint="At least 10 characters" error={errors.new}>{id => <Input id={id} type="password" autoComplete="new-password" {...bind("new")} />}</Field>
+          </>
+        )}
+      </Form>
+    </div>
+  );
+}
+
+function Workspace({ user, onUser, features }) {
+  return (
+    <Form title="Workspace" label="Save workspace" saved="Workspace saved" initial={{ name: user.workspace_name, sending_domain: user.sending_domain || "" }} check={values => (values.name.trim() ? {} : { name: "Enter a workspace name" })}
+      save={async values => { await api("/workspace", { method: "PATCH", body: values }); await onUser(); }}>
+      {(bind, errors) => (
+        <>
+          <Field label="Name" error={errors.name}>{id => <Input id={id} autoComplete="organization" maxLength={120} {...bind("name")} />}</Field>
+          {features.campaigns && <Field label="Default sending domain" hint="Used for new campaigns">{id => <Input id={id} autoComplete="off" spellCheck={false} placeholder="mail.yourcompany.com…" {...bind("sending_domain")} />}</Field>}
+        </>
+      )}
+    </Form>
+  );
+}
+
+function ExportActivity({ action }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  async function run() {
+    setBusy(true);
+    try { await download("/svc/activity/export", "oikko-activity.csv", { action }); } catch (failure) { toast.error(failure.message); } finally { setBusy(false); }
+  }
+  return <Button icon={Download} busy={busy} onClick={run}>Export</Button>;
+}
+
+function Activity({ route }) {
+  const action = route.query.action in ACTIONS ? route.query.action : "";
+  const page = Math.max(1, Number(route.query.page) || 1);
+  const { data, error, reload } = useLoad(() => api("/svc/activity", { query: { action, offset: (page - 1) * 50, limit: 50 } }), [action, page]);
+  return (
+    <div className="space-y-4">
+      <ErrorNote error={error} onRetry={reload} />
+      <Card padded={false}>
+        <div className="border-b border-line px-4 py-2.5">
+          <Select aria-label="Action" value={action} onChange={event => setQuery({ action: event.target.value, page: "" })} className="h-8 w-56 text-[13px]">
+            <option value="">All actions</option>{Object.entries(ACTIONS).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+          </Select>
+        </div>
+        {!data ? !error && <Skeleton rows={6} /> : (
+          <>
+            <Table rowKey={event => event.id} rows={data.events} empty={<Empty title={action ? "No activity of this kind" : "No activity yet"} />}
+              columns={[
+                { key: "at", label: "Time", render: event => <span className="whitespace-nowrap" title={date(event.at)}>{ago(event.at)}</span> },
+                { key: "actor", label: "Who" },
+                { key: "action", label: "Action", render: event => ACTIONS[event.action] || event.action },
+                { key: "target", label: "Details", render: event => <span className="text-muted">{event.target || "—"}</span> },
+                { key: "count", label: "Items", cellClassName: "tabular-nums", render: event => (event.count === null ? "—" : number(event.count)) },
+              ]} />
+            <Pagination page={page} size={50} total={data.total} onPage={value => setQuery({ page: value === 1 ? "" : value })} />
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+function Profiles() {
+  const { data, error, reload } = useLoad(() => api("/profiles"), []);
+  if (!data) return error ? <ErrorNote error={error} onRetry={reload} /> : <Skeleton rows={3} />;
+  return (
+    <Card padded={false}>
+      <Table rowKey={profile => profile.name} rows={data}
+        columns={[
+          { key: "name", label: "Profile", render: profile => <><span className="font-medium">{profile.name}</span><span className="block text-xs text-muted">{profile.version}</span></> },
+          { key: "role", label: "Role inboxes", render: profile => <Badge tone={profile.allow_role_based ? "green" : "amber"}>{profile.allow_role_based ? "Allowed" : "Held"}</Badge> },
+          { key: "free", label: "Free providers", render: profile => <Badge tone={profile.allow_free_email ? "green" : "amber"}>{profile.allow_free_email ? "Allowed" : "Held"}</Badge> },
+          { key: "score", label: "Minimum fit", render: profile => profile.minimum_score },
+        ]} />
+    </Card>
   );
 }

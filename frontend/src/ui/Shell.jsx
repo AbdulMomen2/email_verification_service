@@ -10,6 +10,7 @@ const NAV = [
   ["verify", "Verify", CircleCheck],
   ["jobs", "Lists", TableProperties],
   ["suppression", "Blocked", Ban],
+  ["health", "Health", Activity, "hidden lg:flex"],
   ["usage", "Usage", ChartNoAxesColumn],
 ];
 
@@ -18,7 +19,7 @@ export const CAMPAIGN_NAV = [["overview", "Overview"], ["lists", "Contact lists"
 const CAMPAIGN = new Set(CAMPAIGN_NAV.map(([key]) => key));
 
 
-const RAIL = "flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors lg:w-[60px] lg:flex-none";
+const RAIL = "min-w-0 flex-1 flex-col items-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors lg:w-[60px] lg:flex-none";
 
 export default function Shell({ user, features = {}, section, openId, dark, onTheme, onLogout, children }) {
   const toast = useToast();
@@ -33,7 +34,7 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
       items={[
         { heading: user.name, detail: user.email },
         { label: "Settings", icon: SettingsIcon, href: "#/settings" },
-        { label: "System status", icon: Activity, href: "#/health" },
+        { label: "Mail health", icon: Activity, href: "#/health" },
         { label: dark ? "Light theme" : "Dark theme", icon: dark ? Sun : Moon, onSelect: onTheme },
         { label: "Sign out", icon: LogOut, onSelect: signOut },
       ]}>
@@ -57,11 +58,11 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
           <div className="flex shrink-0 items-center gap-1 border-t border-line bg-panel px-2 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] lg:w-[72px] lg:flex-col lg:border-r lg:border-t-0 lg:px-0 lg:py-3">
             <a href="#/find" aria-label={`Oikko, ${user.workspace_name}`} title={user.workspace_name} className="mb-3 hidden size-9 items-center justify-center rounded-lg bg-brand-600 text-base font-bold text-white lg:flex" translate="no">O</a>
             <nav aria-label="Main" className="flex min-w-0 flex-1 gap-1 lg:flex-col">
-              {nav.map(([key, label, Icon]) => {
+              {nav.map(([key, label, Icon, visible = "flex"]) => {
                 const current = key === "overview" ? CAMPAIGN.has(section) : section === key;
                 return (
                   <a key={key} href={`#/${key}`} aria-current={current ? "page" : undefined}
-                    className={cx(RAIL, current ? "bg-raised text-ink" : "text-muted hover:bg-raised hover:text-ink")}>
+                    className={cx(RAIL, visible, current ? "bg-raised text-ink" : "text-muted hover:bg-raised hover:text-ink")}>
                     <Icon className="size-[18px]" aria-hidden="true" /><span className="max-w-full truncate">{label}</span>
                   </a>
                 );

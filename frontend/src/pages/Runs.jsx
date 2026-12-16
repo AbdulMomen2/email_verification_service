@@ -8,7 +8,7 @@ export default function Runs() {
   });
   return (
     <>
-      <PageHeader title="Verification runs" description="Every run is kept until you delete it, so you can compare profiles and see what changed." />
+      <PageHeader title="Verification runs" />
       <ErrorNote error={error} onRetry={reload} />
       <Card padded={false}>{data ? <RunsTable runs={data} showList /> : <Loading />}</Card>
     </>

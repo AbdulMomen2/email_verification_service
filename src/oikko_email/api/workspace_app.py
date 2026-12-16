@@ -18,6 +18,7 @@ from oikko_email.api.request_body import read_bounded_body
 from oikko_email.features import campaigns_enabled
 from oikko_email.jobs.store import JobStore, QueueFull
 from oikko_email.lists.report import safe_cell
+from oikko_email.saas.audit_store import AuditStore
 from oikko_email.saas.auth import MIN_PASSWORD, Accounts, EmailTaken
 from oikko_email.saas.outcomes import OutcomeFileError
 from oikko_email.saas.store import AppStore, Conflict, NotFound, profiles
@@ -175,9 +176,13 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         user = await run_in_threadpool(accounts.identity, request.cookies.get(COOKIE, ""))
         if user is None:
             raise HTTPException(401, "Sign in to continue")
+        request.state.actor = user["name"]
         return user
 
     User = Annotated[dict, Depends(identity)]
+
+    def record(user: dict, action: str, target: str = "", count: int | None = None) -> None:
+        AuditStore(jobs, user["tenant"]).add(user["name"], action, target, count)
 
     def client_guard(request: Request) -> None:
         if request.headers.get("x-oikko-client") != "web":
@@ -228,11 +233,9 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         if found_user is None:
             raise HTTPException(401, "Email or password is incorrect")
         attempts.pop(f"login:{body.email.strip().lower()}", None)
-        set_session(
-            request,
-            response,
-            accounts.start_session(found_user["user_id"], found_user["workspace_id"]),
-        )
+        session = accounts.start_session(found_user["user_id"], found_user["workspace_id"])
+        set_session(request, response, session)
+        record(accounts.identity(session), "sign_in")
         return {"ok": True}
 
     @router.post("/auth/logout", status_code=204, dependencies=[Depends(client_guard)])
@@ -261,6 +264,7 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
     def change_password(body: PasswordChange, user: User) -> Response:
         if not accounts.change_password(user["user_id"], body.current, body.new):
             raise HTTPException(422, "The current password is incorrect")
+        record(user, "password_changed")
         response = Response(status_code=204)
         response.delete_cookie(COOKIE, path="/")
         return response
@@ -270,6 +274,7 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         accounts.update_workspace(
             user["workspace_id"], body.name.strip(), body.sending_domain.strip().lower()
         )
+        record(user, "workspace_updated")
         return {"ok": True}
 
     # ----- reference data -----------------------------------------------------
@@ -419,14 +424,17 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         )
         if result["invalid"]:
             raise HTTPException(422, f"That is not a valid {body.scope.lower()}")
+        record(user, "addresses_blocked", body.scope.lower(), result["added"])
         return result
 
     @router.post("/suppressions/import")
     async def import_suppressions(request: Request, user: User) -> dict:
         text = await read_text(request)
-        return await run_in_threadpool(
+        result = await run_in_threadpool(
             found, store.import_suppressions, user["tenant"], user["user_id"], text
         )
+        await run_in_threadpool(record, user, "addresses_blocked", "CSV file", result["added"])
+        return result
 
     @router.patch("/suppressions/{entry_id}", status_code=204)
     def update_suppression(entry_id: int, body: SuppressionPatch, user: User) -> Response:
@@ -435,10 +443,13 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
 
     @router.post("/suppressions/delete")
     def delete_suppressions(body: Ids, user: User) -> dict:
-        return {"deleted": store.delete_suppressions(user["tenant"], body.ids)}
+        deleted = store.delete_suppressions(user["tenant"], body.ids)
+        record(user, "addresses_unblocked", "", deleted)
+        return {"deleted": deleted}
 
     @router.get("/suppressions/export")
     def export_suppressions(user: User) -> StreamingResponse:
+        record(user, "blocked_exported")
         return csv_response(
             ["scope", "value", "reason", "source", "created_at"],
             store.export_suppressions(user["tenant"]),

@@ -45,7 +45,6 @@ export function RunDialog({ open, onClose, listId, defaultProfile = "logistics-o
             </div>
           </div>
         )}
-        <Notice tone="blue">The worker process must be running for runs to progress. A run never sends email.</Notice>
       </div>
     </Dialog>
   );
@@ -203,7 +202,7 @@ function Contacts({ list, onChanged }) {
       {!data ? <Loading /> : (
         <>
           <Table columns={columns} rows={data.rows} rowKey={row => row.id} onRowClick={setOpen} selectable selected={selected} onSelect={setSelected}
-            empty={<Empty title="No contacts match" mood="hmm">Try a different search or filter.</Empty>} />
+            empty={<Empty title="No contacts match"></Empty>} />
           <Pagination page={page} size={size} total={data.total} onPage={setPage} />
         </>
       )}
@@ -228,7 +227,7 @@ export function RunsTable({ runs, showList }) {
     { key: "rejected", label: "Excluded", render: run => number(run.counts?.rejected), cellClassName: "tabular-nums" },
   ].filter(Boolean);
   return <Table columns={columns} rows={runs} rowKey={run => run.id} onRowClick={run => go(`#/runs/${run.id}`)}
-    empty={<Empty title="No verification runs yet">Start a run to see Targets, holds and what to verify next.</Empty>} />;
+    empty={<Empty title="No verification runs yet"></Empty>} />;
 }
 
 function ListSettings({ list, onChanged }) {

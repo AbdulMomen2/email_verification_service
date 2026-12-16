@@ -75,12 +75,12 @@ export default function Campaigns() {
   ];
   return (
     <>
-      <PageHeader title="Campaigns" description="Release verified Targets in waves, record what was sent and import outcomes to keep every wave safe."
+      <PageHeader title="Campaigns"
         actions={<Button variant="primary" onClick={() => setOpen(true)}>New campaign</Button>} />
       <ErrorNote error={error} onRetry={reload} />
       <Card padded={false}>
         {!data ? <Loading /> : <Table columns={columns} rows={data} rowKey={row => row.id} onRowClick={row => go(`#/campaigns/${row.id}`)}
-          empty={<Empty title="No campaigns yet" action={<Button variant="primary" onClick={() => setOpen(true)}>Create a campaign</Button>}>Create a campaign for a verified list, then release your first wave.</Empty>} />}
+          empty={<Empty title="No campaigns yet" action={<Button variant="primary" onClick={() => setOpen(true)}>Create a campaign</Button>}></Empty>} />}
       </Card>
       <CampaignForm open={open} onClose={() => setOpen(false)} />
     </>

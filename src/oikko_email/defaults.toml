@@ -94,6 +94,8 @@ daily_rows_per_tenant = 50000
 unverified_record_months = 18
 history_months = 18  # record of every probe attempt
 job_data_days = 30
+health_days = 90  # mail health runs
+audit_months = 18  # activity log
 lookup_days = 30  # single lookups shown in the app and by GET /lookups
 
 [billing]

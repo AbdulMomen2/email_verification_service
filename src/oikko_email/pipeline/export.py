@@ -92,3 +92,12 @@ def stream_csv(
         source = source_rows[row_no] if row_no < len(source_rows) else []
         writer.writerow([_cell(value) for value in source] + result_cells(result, job_type))
         yield buffer.getvalue()
+
+
+def csv_lines(columns: list[str], rows) -> Iterator[str]:
+    """Plain rows as CSV text, with the same protection against spreadsheet formulas."""
+    yield ",".join(columns) + "\r\n"
+    for row in rows:
+        buffer = io.StringIO()
+        csv.writer(buffer).writerow([_cell(value) for value in row])
+        yield buffer.getvalue()

@@ -33,7 +33,8 @@ For an existing PostgreSQL server, use the
 | Verify | Up to 100 emails at once; more become a list. Same saved results table. |
 | Lists | Upload or paste rows, set the columns, then verify, find, or both. Live progress, filters, sort, search, export, stop, resume, recheck unknown rows. |
 | Blocked | Addresses and domains that are never checked, found or exported. |
-| Usage, System status, Settings | Daily counts; mail server access; profile, workspace and password. |
+| Health | Every mail check with what to do about it, hourly history, changes and run now. |
+| Usage, Settings | Daily counts; profile, password, workspace and the activity log. |
 | Campaigns | Optional add-on (`OIKKO_FEATURE_CAMPAIGNS=1`): contact lists, runs, evidence, campaigns. |
 
 ## How it is put together

@@ -136,6 +136,7 @@ def create_jobs_router(
             if secrets.compare_digest(digest, candidate):
                 if not store.deployment.allows_tenant(tenant):
                     raise HTTPException(403, "Tenant is unavailable in this deployment region")
+                request.state.actor = f"API token {candidate[:6]}"
                 return tenant
         if local_setup and is_direct_loopback(request):
             if token:
