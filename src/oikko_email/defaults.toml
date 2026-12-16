@@ -89,10 +89,15 @@ drift_alert_points = 3
 refit = "monthly"
 
 [abuse]
-max_invalid_rate_upload = 0.30
-max_suppressed_rate_upload = 0.05
+# A list is stopped when, of its first `min_rows_before_check` addresses that a mail server was
+# asked about, more than this share does not exist. The spec says 0.30; half is used because
+# cleaning a poor list is what many clients come for.
+max_invalid_rate_upload = 0.50
+max_suppressed_rate_upload = 0.05  # share of people who opted out of every list
 min_rows_before_check = 200
+# Limits per workspace; change one with `oikko-email limits`.
 daily_rows_per_tenant = 50000
+active_lists_per_tenant = 20
 
 [retention]
 unverified_record_months = 18

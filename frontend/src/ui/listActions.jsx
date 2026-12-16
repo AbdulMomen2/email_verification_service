@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.js";
 import { number } from "../lib/format.js";
 import { go } from "../lib/router.js";
-import { jobActive } from "../lib/verdict.js";
+import { jobActive, pauseReason } from "../lib/verdict.js";
 import { creditsChanged } from "./credits.jsx";
 import { Button, Confirm, Dialog, Field, Input, useToast } from "./kit.jsx";
 
@@ -66,7 +66,7 @@ export function ListNotices({ section, openId }) {
       const ended = ["queued", "running"].includes(before) && !["queued", "running", "cancelled"].includes(job.status);
       if (ended && job.retry_round <= 1 && looking.current !== job.id) {
         const link = { label: "View list", href: `#/jobs/${job.id}` };
-        if (job.status === "paused") toast.error(`“${listName(job)}” is paused: no credits left`, link);
+        if (job.status === "paused") toast.error(`“${listName(job)}” stopped: ${pauseReason(job)[0]}`, link);
         else if (job.status === "failed") toast.error(`“${listName(job)}” stopped at ${number(job.processed)} of ${number(job.total)} rows`, link);
         else toast.success(`“${listName(job)}” finished: ${number(job.counts?.valid || 0)} of ${number(job.total)} valid`, link);
       }

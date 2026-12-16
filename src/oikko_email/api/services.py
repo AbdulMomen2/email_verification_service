@@ -23,10 +23,11 @@ from oikko_email.finder.engine import PersonQuery
 from oikko_email.ingest import IngestError, Mapping, detect_mapping, read_table
 from oikko_email.pipeline.export import csv_lines, stream_csv
 from oikko_email.pipeline.lookups import new_request_id
-from oikko_email.pipeline.store import ListStore
+from oikko_email.pipeline.store import ListRefused, ListStore
 from oikko_email.saas.audit_store import ACTIONS, AuditStore
 from oikko_email.saas.credit_store import CreditStore, NoCredits
 from oikko_email.saas.health_store import HealthStore
+from oikko_email.saas.limits_store import LimitReached, LimitStore
 from oikko_email.saas.pacing_store import EgressStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
@@ -256,6 +257,8 @@ def create_services_router(
             return await threaded(function, *args)
         except NoCredits as shortage:
             raise HTTPException(402, str(shortage)) from None
+        except LimitReached as limit:
+            raise HTTPException(429, str(limit)) from None
 
     async def need_credits(tenant: str) -> None:
         credits = await run_in_threadpool(CreditStore(services.store, tenant).balance)
@@ -549,7 +552,7 @@ def create_services_router(
             )
         await need_credits(tenant)
         name = body.name or imported["filename"] or "Untitled list"
-        job = await run_in_threadpool(
+        job = await spend(
             store.create_job,
             tenant,
             body.import_id,
@@ -591,7 +594,11 @@ def create_services_router(
         """Continue a stopped or failed list, or check its unknown rows again."""
         await owned(tenant, job_id)
         await need_credits(tenant)
-        if await run_in_threadpool(lists().resume, tenant, job_id) is None:
+        try:
+            status = await run_in_threadpool(lists().resume, tenant, job_id)
+        except ListRefused as refused:
+            raise HTTPException(409, str(refused)) from None
+        if status is None:
             raise HTTPException(409, "Every row in this list already has a final result")
         job = await owned(tenant, job_id)
         await run_in_threadpool(audit, "list_resumed", job["name"])
@@ -737,6 +744,12 @@ def create_services_router(
         await threaded(run_health, services, "manual")
         await run_in_threadpool(audit, "health_checked")
         return await run_in_threadpool(HealthStore(services.store).history, services.mode, 7)
+
+    @router.get("/limits", operation_id="getLimits")
+    async def limits(tenant: Tenant) -> dict:
+        """Leads per day and unfinished lists this workspace may have."""
+        database()
+        return await run_in_threadpool(LimitStore(services.store, tenant).show)
 
     @router.get("/credits", operation_id="getCredits")
     async def credits(tenant: Tenant) -> dict:

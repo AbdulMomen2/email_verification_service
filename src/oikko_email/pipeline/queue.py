@@ -19,6 +19,7 @@ from uuid import uuid4
 from psycopg.types.json import Jsonb
 
 from oikko_email.saas.credit_store import available, charge, paid
+from oikko_email.saas.limits_store import judge, pause
 
 LEASE = timedelta(minutes=5)
 PREPARE_LEASE = timedelta(minutes=2)
@@ -221,6 +222,10 @@ class TaskQueue:
                 _refresh(connection, job["id"])
         return True, new
 
+    def stop_for_quality(self, job: dict, reason: str) -> None:
+        with self.store.connect() as connection:
+            pause(connection, job["id"], reason)
+
     def fail_list(self, job: dict, error: str) -> None:
         with self.store.connect() as connection:
             connection.execute(
@@ -333,6 +338,7 @@ class TaskQueue:
                 "UPDATE list_jobs SET processed = processed + %s, updated_at = now() WHERE id = %s",
                 (len(new), job_id),
             )
+            judge(connection, job_id, final)
             _refresh(connection, job_id)
         return new
 

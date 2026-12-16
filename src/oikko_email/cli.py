@@ -105,6 +105,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     credits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
     credits.add_argument("amount", nargs="?", type=int, help="Negative to take credits back.")
     credits.add_argument("--note", default="", help="Shown to the client in the history.")
+    limits = commands.add_parser("limits", help="Show or change what a workspace may use.")
+    limits.add_argument("action", choices=("show", "set", "release"), help="release: let lists"
+                        " stopped for quality go on")  # fmt: skip
+    limits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
+    limits.add_argument("--daily-leads", type=int)
+    limits.add_argument("--active-lists", type=int)
     egress = commands.add_parser("egress", help="Show or change our sending addresses.")
     egress.add_argument("action", nargs="?", choices=("show", "resume", "cap"), default="show")
     egress.add_argument("address", nargs="?", help="Host name of the address.")
@@ -193,6 +199,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _suppression(args)
         elif args.command == "credits":
             return _credits(args)
+        elif args.command == "limits":
+            return _limits(args)
         elif args.command == "egress":
             return _egress(args)
         elif args.command == "prove":
@@ -298,7 +306,32 @@ def _credits(args) -> int:
     from oikko_email.saas.credit_store import CreditStore
 
     store = _job_store()
-    tenant = args.account
+    credits = CreditStore(store, _tenant_of(store, args.account))
+    if args.action == "add":
+        if not args.amount:
+            raise ValueError("Give the number of credits to add")
+        credits.grant(args.amount, args.note)
+    print(json.dumps(credits.balance()))
+    return 0
+
+
+def _limits(args) -> int:
+    from oikko_email.saas.limits_store import LimitStore
+
+    store = _job_store()
+    limits = LimitStore(store, _tenant_of(store, args.account))
+    if args.action == "set":
+        if min(args.daily_leads or 1, args.active_lists or 1) < 1:
+            raise ValueError("Limits are at least 1")
+        limits.set(daily_leads=args.daily_leads, active_lists=args.active_lists)
+    elif args.action == "release":
+        print(f"{limits.release()} lists released")
+    print(json.dumps(limits.show()))
+    return 0
+
+
+def _tenant_of(store, account: str) -> str:
+    tenant = account
     if "@" in tenant:
         with store.connect() as connection:
             row = connection.execute(
@@ -309,13 +342,7 @@ def _credits(args) -> int:
         if row is None:
             raise ValueError("No account has this email")
         tenant = row["tenant"]
-    credits = CreditStore(store, tenant)
-    if args.action == "add":
-        if not args.amount:
-            raise ValueError("Give the number of credits to add")
-        credits.grant(args.amount, args.note)
-    print(json.dumps(credits.balance()))
-    return 0
+    return tenant
 
 
 def _egress(args) -> int:

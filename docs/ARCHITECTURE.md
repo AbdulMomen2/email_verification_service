@@ -104,3 +104,13 @@ workspace reported never reaches another. Opt-outs and reported bounces erase th
 
 A company known to accept every address is not asked again until that fact expires; people
 there go straight to scoring.
+
+## Limits per workspace
+
+`saas/limits_store.py` keeps one client from spoiling our addresses for the others
+(`[abuse]` in `defaults.toml`):
+
+- 50,000 leads a day and 20 unfinished lists. `oikko-email limits set <account>` changes them.
+- A list is stopped for good when over half of the first 200 addresses a mail server was asked
+  about do not exist, or, before any check, when over 5% of its people opted out. Rows settled
+  without a mail server do not count. `oikko-email limits release <account>` overrules it.

@@ -146,6 +146,12 @@ export const sourceLabel = value => (value ? SOURCE[value] || value.replaceAll("
 
 export const jobActive = job => ["queued", "running", "retry_wait"].includes(job?.status);
 
+const PAUSE = {
+  credits: ["no credits left", "Paused because there are no credits left. The rest is checked as soon as credits are added."],
+  invalid: ["too many addresses that don’t exist", "Stopped because most of the first addresses don’t exist. Checking more like these makes mail servers refuse us. Remove old or guessed addresses and upload the rest as a new list."],
+  opted_out: ["too many people who opted out", "Stopped because too many people in this list asked not to be contacted. Remove them and upload the rest as a new list."],
+};
+export const pauseReason = job => PAUSE[job.pause_reason] || ["paused", "This list is paused."];
 export const jobPaused = job => job?.status === "paused";
 
 // One line about where a list stands.

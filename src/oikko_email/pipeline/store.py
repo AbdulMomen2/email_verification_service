@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from oikko_email.ingest import Mapping, Table
+from oikko_email.saas.limits_store import LimitStore
 from oikko_email.saas.result_filter import NO_FILTER, ResultFilter, order_by, status_now
 from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
 
@@ -29,6 +30,18 @@ _ROW_ORDER = {
     "email": "lower(nullif(coalesce(r.result->>'normalized', r.result->>'email'), ''))",
 }
 STAGES = ("queued", "parsing", "processing", "retrying", "exporting", "completed")
+
+
+QUALITY = {
+    "invalid": "Most of the first addresses in this list do not exist, so it was stopped."
+    " Remove old or guessed addresses and upload the rest as a new list.",
+    "opted_out": "Too many people in this list asked not to be contacted, so it was stopped."
+    " Remove them and upload the rest as a new list.",
+}
+
+
+class ListRefused(ValueError):
+    """This list may not go on."""
 
 
 class ListStore:
@@ -84,6 +97,8 @@ class ListStore:
         name: str,
         options: dict | None = None,
     ) -> dict:
+        """Raises `LimitReached` when the workspace may not start another list."""
+        LimitStore(self.store, tenant).take(total, new_list=True)
         job_id = uuid4()
         with self.store.connect() as connection:
             connection.execute(
@@ -192,6 +207,8 @@ class ListStore:
             ).fetchone()
             if job is None or job["status"] not in {"completed", "failed", "cancelled", "paused"}:
                 return None
+            if job["pause_reason"] in {"invalid", "opted_out"}:
+                raise ListRefused(QUALITY[job["pause_reason"]])
             status = "queued" if job["prepared"] < job["total"] else "running"
             again = status == "running" and job["status"] != "paused"
             if again and not self._requeue(connection, job):

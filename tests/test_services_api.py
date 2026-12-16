@@ -43,7 +43,8 @@ def store():
             " TRUNCATE verifier_domains, finder_domain_patterns;"
             " DELETE FROM app_suppressions WHERE tenant LIKE 'svc-%%';"
             " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%';"
-            " TRUNCATE credit_accounts, credit_ledger, credit_emails, credit_holds, shared_answers"
+            " TRUNCATE credit_accounts, credit_ledger, credit_emails, credit_holds, shared_answers,"
+            " workspace_limits, workspace_leads"
         )
     return store
 

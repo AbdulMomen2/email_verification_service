@@ -16,6 +16,7 @@ from uuid import uuid4
 from oikko_email import settings
 from oikko_email.finder.engine import FindResult, PersonQuery
 from oikko_email.saas.credit_store import CreditStore
+from oikko_email.saas.limits_store import LimitStore
 from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
 from oikko_email.saas.verification_store import LookupStore
 from oikko_email.verification.address import inspect_address
@@ -85,6 +86,7 @@ class Lookups:
 
     def _hold(self, tenant: str, count: int) -> list[str]:
         refs = [new_request_id() for _ in range(count)]
+        LimitStore(self.services.store, tenant).take(count)
         CreditStore(self.services.store, tenant).hold(refs)
         return refs
 

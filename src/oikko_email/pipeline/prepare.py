@@ -73,6 +73,9 @@ def prepare(job: dict, queue: TaskQueue, services, count=lambda new, outcomes: N
             [(no, recs[no].source_row, of, recs[no].cells) for no, of in repeats.items()],
             colleagues,
         )
+        if not job["quality_ok"] and _mostly_opted_out(recs, services):
+            queue.stop_for_quality(job, "opted_out")
+            return "stopped"
     shared = namesakes([query_of(r.values) for r in recs]) if kind != "verify" else set()
 
     max_age = (job.get("options") or {}).get("max_age_days")
@@ -102,6 +105,20 @@ def prepare(job: dict, queue: TaskQueue, services, count=lambda new, outcomes: N
             return "stopped"
         count(new, outcomes)
     return "prepared"
+
+
+def _mostly_opted_out(recs: list[Record], services) -> bool:
+    """People who opted out everywhere. A workspace's own blocked list does not count."""
+    if services.store is None:
+        return False
+    from oikko_email.saas.limits_store import sample_size, too_many_opted_out
+    from oikko_email.saas.suppression_store import SuppressionStore, normalize
+
+    emails = {record.values.get("email", "") for record in recs}
+    if len(emails) < sample_size():
+        return False
+    emails = {address for address in map(normalize, emails) if address}
+    return too_many_opted_out(len(emails), len(SuppressionStore(services.store).match(emails)))
 
 
 def filled(record: Record) -> dict[str, str]:

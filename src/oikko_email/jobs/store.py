@@ -151,6 +151,7 @@ class JobStore:
         from oikko_email.saas.credit_store import MIGRATION as CREDIT_MIGRATION
         from oikko_email.saas.evidence_store import MIGRATION as EVIDENCE_MIGRATION
         from oikko_email.saas.health_store import MIGRATION as HEALTH_MIGRATION
+        from oikko_email.saas.limits_store import MIGRATION as LIMITS_MIGRATION
         from oikko_email.saas.pacing_store import MIGRATION as PACING_MIGRATION
         from oikko_email.saas.schema import MIGRATION as APP_MIGRATION
         from oikko_email.saas.shared_answers import MIGRATION as SHARED_MIGRATION
@@ -181,6 +182,7 @@ class JobStore:
             connection.execute(CREDIT_MIGRATION)
             connection.execute(PACING_MIGRATION)
             connection.execute(SHARED_MIGRATION)
+            connection.execute(LIMITS_MIGRATION)
             connection.execute(SUPPRESSION_MIGRATION)
             connection.execute(VERIFICATION_MIGRATION)
             connection.execute(EVIDENCE_MIGRATION)

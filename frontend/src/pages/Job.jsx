@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, download } from "../lib/api.js";
 import { ago, date, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
-import { jobActive, jobPaused, MODES, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
+import { jobActive, jobPaused, MODES, pauseReason, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
 import { Confidence, Facts, Section, StatusBadge } from "../ui/evidence.jsx";
 import { OpenCell } from "../ui/grid.jsx";
 import { AddCredits, creditsChanged } from "../ui/credits.jsx";
@@ -55,7 +55,9 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
   const counts = job.counts || {};
   const active = jobActive(job);
   const paused = jobPaused(job);
-  const unfinished = !active && job.processed < job.total;
+  const noCredits = paused && job.pause_reason === "credits";
+  const refused = ["invalid", "opted_out"].includes(job.pause_reason);
+  const unfinished = !active && !refused && job.processed < job.total;
   const unknown = (counts.unknown || 0);
   const current = open && rows.find(row => String(row.row_no + 1) === open);
 
@@ -100,9 +102,9 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
           <p className="text-[13px] text-muted">{MODES[job.job_type]}, {number(job.total)} {job.total === 1 ? "row" : "rows"}, {number(job.credits)} {job.credits === 1 ? "credit" : "credits"} used, added {date(job.created_at)}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(active || paused) && <Button size="sm" busy={busy === "cancel"} onClick={cancel}>Stop</Button>}
+          {(active || noCredits) && <Button size="sm" busy={busy === "cancel"} onClick={cancel}>Stop</Button>}
           {unfinished && <Button size="sm" variant="primary" icon={RotateCw} busy={busy === "resume"} onClick={resume}>{paused ? "Continue" : "Resume"}</Button>}
-          {!active && !unfinished && unknown > 0 && <Button size="sm" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Recheck {number(unknown)} unknown</Button>}
+          {!active && !unfinished && !refused && unknown > 0 && <Button size="sm" icon={RotateCw} busy={busy === "resume"} onClick={resume}>Recheck {number(unknown)} unknown</Button>}
           {job.processed > 0 && <Menu label="Export" icon={Download} busy={busy === "export"} items={exportItems} />}
           <Menu label="More" items={[{ label: "Rename", icon: Pencil, onSelect: () => onAsk({ type: "rename", job }) }, { label: "Delete list", icon: Trash2, danger: true, onSelect: () => onAsk({ type: "delete", job }) }]} />
         </div>
@@ -116,7 +118,7 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
       )}
       {paused && (
         <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">
-          <p>Paused because there are no credits left. {number(job.processed)} of {number(job.total)} rows are done. The rest is checked as soon as credits are added.</p><AddCredits />
+          <p>{number(job.processed)} of {number(job.total)} rows are done. {pauseReason(job)[1]}</p>{noCredits ? <AddCredits /> : <LinkButton size="sm" href="#/jobs/new">New list</LinkButton>}
         </div>
       )}
       {job.status === "retry_wait" && <p role="status" className="px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">{number(job.waiting)} {job.waiting === 1 ? "row is" : "rows are"} waiting on the mail server. The next check is at {date(job.retry_at)}. Everything else is ready to export.</p>}
