@@ -153,7 +153,7 @@ class PostgresPatternStore:
                 " WHERE domain = %s",
                 (domain,),
             ).fetchall()
-            # Counts kept before people were told apart.
+            # Kept before people were told apart.
             older = connection.execute(
                 "SELECT pattern, verified, last_seen FROM finder_domain_patterns"
                 " WHERE domain = %s AND verified > 0",
@@ -163,12 +163,11 @@ class PostgresPatternStore:
             Observation(row["pattern"], bytes(row["person"]).hex(), row["source"], row["seen_at"])
             for row in rows
         ]
+        # Those may be one person found many times, so each pattern counts as one.
         return found + [
-            Observation(row["pattern"], f"{row['pattern']}:{index}", "verified_find",
-                        row["last_seen"])
+            Observation(row["pattern"], row["pattern"], "verified_find", row["last_seen"])
             for row in older
-            for index in range(min(row["verified"], 5))
-        ]  # fmt: skip
+        ]
 
     def record(self, domain: str, email: str, pattern: str, source: str) -> None:
         with self.store.connect() as connection:

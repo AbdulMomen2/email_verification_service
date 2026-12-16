@@ -17,6 +17,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from time import monotonic
 from typing import Protocol
 
@@ -25,6 +26,7 @@ from oikko_email.finder.domain import DomainResolution, company_domain_guesses, 
 from oikko_email.finder.learn import (
     MONTH_DAYS,
     MemoryPatternStore,
+    Observation,
     PatternStore,
     learn,
     observe,
@@ -251,7 +253,7 @@ class Finder:
             result = self._unprovable(name, domain, candidates, facts, steps, seen)
         else:
             result = self._verify(name, domain, candidates, steps)
-        result.evidence = _lineage(result, seen, learned)
+        result.evidence = _lineage(result, seen, known)
         return result
 
     def find_many(self, queries: Sequence[PersonQuery]) -> list[FindResult]:
@@ -553,7 +555,7 @@ def _seen_lately(name: PersonName, email: str, seen: list[Sighting]) -> bool:
     )
 
 
-def _lineage(result: FindResult, seen: list[Sighting], learned) -> list[dict]:
+def _lineage(result: FindResult, seen: list[Sighting], known: list[Observation]) -> list[dict]:
     """EVD-1: what the returned address rests on, strongest first."""
     if result.email is None:
         return []
@@ -567,14 +569,18 @@ def _lineage(result: FindResult, seen: list[Sighting], learned) -> list[dict]:
         for sighting in seen
         if sighting.address == result.email
     ]
-    if learned.top and result.pattern == learned.top:
+    # Other people only: an earlier find of this same address proves nothing new.
+    own = {result.email, sha256(result.email.encode()).hexdigest()}
+    others = {item.person: item.pattern for item in known if item.person not in own}
+    same = sum(pattern == result.pattern for pattern in others.values())
+    if same:
         found.append(
             {
                 "source_type": "domain_pattern",
                 "source_url": None,
-                "pattern": learned.top,
-                "people": learned.top_people,
-                "known_people": learned.people,
+                "pattern": result.pattern,
+                "people": same,
+                "known_people": len(others),
             }
         )
     return found

@@ -81,7 +81,7 @@ def test_one_person_counts_once_and_older_counts_still_help(store, pages):  # no
             " ('acme.example', 'flast', 2)"
         )
     found = patterns.observations("acme.example")
-    assert len(found) == 3 and len({item.person for item in found}) == 3
+    assert [item.pattern for item in found] == ["first", "flast"]
 
 
 def test_result_names_its_source_and_uploads_stay_private(store, pages):  # noqa: F811
@@ -90,9 +90,18 @@ def test_result_names_its_source_and_uploads_stay_private(store, pages):  # noqa
         finder = services.finder("s2-a")
         result = finder.find(PersonQuery(full_name="John Doe", domain="people.example.org"))
         assert (result.status, result.source) == ("valid", "published")
-        page, pattern = result.evidence
+        (page,) = result.evidence  # John is the only known person, so no pattern is claimed
         assert page["source_type"] == "company_site" and page["source_url"] == HOME
-        assert page["last_seen_at"] and pattern["source_type"] == "domain_pattern"
+        assert page["last_seen_at"]
+        services.finder("s2-a").find(PersonQuery(full_name="John Doe", domain="people.example.org"))
+        PostgresPatternStore(store).record(
+            "people.example.org", "rroe@people.example.org", "flast", "verified_find"
+        )
+        again = services.finder("s2-a").find(
+            PersonQuery(full_name="John Doe", domain="people.example.org")
+        )
+        pattern = again.evidence[-1]
+        assert (pattern["people"], pattern["known_people"]) == (1, 1)
 
         uploaded = [
             PersonQuery(full_name="Ann Lee", email="secret.lee@people.example.org"),
