@@ -1,7 +1,10 @@
+import ssl
+import subprocess
 import threading
 
 import pytest
 
+from oikko_email.verification import smtp_probe
 from oikko_email.verification.identity import check_health
 from oikko_email.verification.mailbox import MailboxEvidence as E
 from oikko_email.verification.mailbox import classify_rcpt
@@ -348,3 +351,41 @@ def test_greylisted_then_accepted_on_the_next_try():
         second = verifier.verify_one("later@fixture.example.org")
     assert (first.status, first.sub_status, first.final) == ("unknown", "greylisted", False)
     assert (second.status, second.final) == ("valid", True)
+
+
+@pytest.fixture(scope="module")
+def tls_context(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("tls")
+    made = subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj",
+         "/CN=mx.example.org", "-keyout", folder / "key.pem", "-out", folder / "cert.pem"],
+        capture_output=True,
+    )  # fmt: skip
+    if made.returncode:
+        pytest.skip("openssl is needed for a test certificate")
+    context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+    context.load_cert_chain(folder / "cert.pem", folder / "key.pem")
+    return context
+
+
+def test_encrypted_session_gives_the_same_answers(tls_context):
+    """Real servers offer STARTTLS; certificates that match nothing are normal for mail."""
+    with running_fixture(tls_context=tls_context) as server:
+        route = MailRoute("mx.fixture.example.org.", 10, (LOOPBACK,))
+        result = prober(server.port).probe_domain(
+            "fixture.example.org", (route,), ["known@fixture.example.org", "no@fixture.example.org"]
+        )
+    assert result.tls and result.error is None and server.tls_sessions == 1
+    assert result.evidence == {
+        "known@fixture.example.org": E.ACCEPTED,
+        "no@fixture.example.org": E.NOT_FOUND,
+    }
+
+
+def test_ipv6_is_used_only_where_it_works(monkeypatch):
+    addresses = ("2001:db8::1", "2001:db8::2", "192.0.2.1", "192.0.2.2")
+    monkeypatch.setattr(smtp_probe, "_has_ipv6", lambda: False)
+    assert smtp_probe._reachable(addresses) == ["192.0.2.1", "192.0.2.2"]
+    monkeypatch.setattr(smtp_probe, "_has_ipv6", lambda: True)
+    assert smtp_probe._reachable(addresses) == ["192.0.2.1", "192.0.2.2", *addresses[:2]]
+    assert smtp_probe._reachable(("2001:db8::1",)) == ["2001:db8::1"]

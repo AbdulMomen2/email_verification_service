@@ -27,6 +27,7 @@ function checkName(name) {
 
 // What to do about a check that needs attention.
 function fix({ name, status }) {
+  if (status === "unknown" && name === "dnsbl:zen.spamhaus.org") return "Spamhaus doesn’t answer through this server’s DNS. Check the public IP on its site: many mail servers refuse a listed address.";
   if (status === "pass" || status === "unknown") return null;
   if (name === "port_25") return "Ask the hosting provider to open outbound port 25 for this server, or move Oikko to a server where it is open.";
   if (name === "ptr") return "In the hosting provider’s control panel, set the reverse DNS of the public IP to the probe host name, and point that name back to the same IP.";
@@ -39,7 +40,7 @@ function fix({ name, status }) {
 
 function Row({ check, children }) {
   const [tone, label] = RESULT[check.status] || RESULT.unknown;
-  const list = check.name.startsWith("dnsbl:") && check.status === "fail" && LISTS[check.name.slice(6)];
+  const list = check.name.startsWith("dnsbl:") && check.status !== "pass" && LISTS[check.name.slice(6)];
   const advice = fix(check);
   return (
     <li className="flex items-start gap-3 px-5 py-3">

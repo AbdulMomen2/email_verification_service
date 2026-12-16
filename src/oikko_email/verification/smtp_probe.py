@@ -12,6 +12,7 @@ Connections go only to the public MX addresses already validated by
 
 import secrets
 import smtplib
+import socket
 import ssl
 import string
 from collections.abc import Callable, Sequence
@@ -72,6 +73,24 @@ class DomainProbe:
     probe_ip: str | None = None  # our source address, for the attempt history (SMTP-6)
     slowest_ms: int = 0
     tarpit: bool = False  # some reply took longer than the tarpit threshold
+
+
+def _has_ipv6() -> bool:
+    """Whether this host has an IPv6 route. Connecting a UDP socket sends nothing."""
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
+            probe.connect(("2001:4860:4860::8888", 53))
+            return True
+    except OSError:
+        return False
+
+
+def _reachable(addresses: Sequence[str]) -> list[str]:
+    """IPv4 first: receivers judge it by the reverse DNS and reputation we manage. IPv6 only
+    where this host can use it; Microsoft lists its IPv6 addresses first."""
+    four = [ip for ip in addresses if ":" not in ip]
+    six = [ip for ip in addresses if ":" in ip]
+    return four + (six if six and _has_ipv6() else [])
 
 
 def control_address(domain: str, length: int | None = None) -> str:
@@ -144,7 +163,7 @@ class SmtpProber:
         attempts: list[str] = []
         last: DomainProbe | None = None
         for route in sorted(routes, key=lambda item: item.preference):
-            for ip in route.addresses[:2]:
+            for ip in _reachable(route.addresses)[:2]:
                 if not self.allow_private and not is_public_destination(ip):
                     attempts.append(f"{route.exchange}: skipped non-public address")
                     continue
@@ -228,10 +247,12 @@ class SmtpProber:
                     # Opportunistic TLS: MX certificates rarely match, and no secret is sent.
                     context.check_hostname = False
                     context.verify_mode = ssl.CERT_NONE
+                    # We connect by address; smtplib needs the name for the TLS handshake.
+                    smtp._host = host.rstrip(".")
                     code, _ = timed(smtp.starttls, context=context)
                     state["tls"] = code == 220
                     timed(smtp.ehlo)
-                except (smtplib.SMTPException, ssl.SSLError, OSError):
+                except (smtplib.SMTPException, ssl.SSLError, OSError, ValueError):
                     smtp.close()
                     smtp = self.smtp_factory(
                         timeout=self.connect_timeout, local_hostname=self.identity.helo
@@ -309,7 +330,7 @@ class SmtpProber:
             error = "timeout"
         except ConnectionRefusedError:
             error = "connection refused"
-        except (OSError, smtplib.SMTPException) as failure:
+        except (OSError, smtplib.SMTPException, ValueError) as failure:
             error = type(failure).__name__
         finally:
             if smtp is not None:

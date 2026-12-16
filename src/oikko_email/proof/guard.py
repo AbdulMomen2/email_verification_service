@@ -5,6 +5,7 @@ contacted, how many recipients per company and in total, and when a run must sto
 """
 
 import json
+import re
 import threading
 from collections import Counter
 from datetime import UTC, datetime
@@ -20,6 +21,10 @@ REFUSED = frozenset(
         MailboxEvidence.RATE_LIMITED,
     }
 )
+
+
+# A server naming the blocklist that has our address.
+LISTED = re.compile(r"spamhaus|barracuda|spamcop|sorbs|\brbl\b|dnsbl|block ?list|blacklist", re.I)
 
 
 class LimitReached(Exception):
@@ -41,6 +46,7 @@ class Guard:
         total: int = 700,
         refusal_sample: int = 20,
         refusal_share: float = 0.2,
+        accept_listed: bool = False,
     ) -> None:
         self.prober = prober
         self.domains = domains
@@ -49,6 +55,7 @@ class Guard:
         self.total = total
         self.refusal_sample = refusal_sample
         self.refusal_share = refusal_share
+        self.accept_listed = accept_listed
         self.stopped: str | None = None
         self.used: Counter = Counter()
         self.refused: dict[str, bool] = {}
@@ -92,12 +99,19 @@ class Guard:
         facts = set(result.evidence.values())
         if result.control:
             facts.add(result.control.evidence)
-        refused = bool(facts & REFUSED)
+        # Turned away before any recipient: at the greeting or at MAIL FROM.
+        early = (result.error or "").startswith(("banner", "MAIL FROM"))
+        refused = early or bool(facts & REFUSED)
+        texts = [result.banner if early else "", result.error or ""]
+        texts += [reply.reply for reply in result.replies.values()]
+        texts += [result.control.reply] if result.control else []
+        listed = refused and any(LISTED.search(text) for text in texts)
         entry = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
             "domain": domain,
             "asked": asked,
             "refused": refused,
+            "listed": listed,
             "mx": result.mx_host,
             "banner": result.banner,
             "tls": result.tls,
@@ -112,9 +126,15 @@ class Guard:
             with self.journal.open("a", encoding="utf-8") as out:
                 out.write(json.dumps(entry, ensure_ascii=False) + "\n")
             self.refused[domain] = self.refused.get(domain, False) or refused
+            if listed and not self.accept_listed:
+                self.stop(f"{domain} says our address is on a blocklist")
             companies = len(self.refused)
             share = sum(self.refused.values()) / companies
-            if companies >= self.refusal_sample and share > self.refusal_share:
+            if (
+                companies >= self.refusal_sample
+                and share > self.refusal_share
+                and not self.accept_listed
+            ):
                 self.stop(f"{share:.0%} of {companies} companies refused our checks")
 
 

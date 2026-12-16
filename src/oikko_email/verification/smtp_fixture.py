@@ -89,6 +89,13 @@ class Handler(StreamRequestHandler):
                     for i, ext in enumerate(extensions)
                 ]
                 self.wfile.write(b"\r\n".join(lines) + b"\r\n")
+            elif command == b"STARTTLS" and server.tls_context:
+                self._send(b"220 2.0.0 Ready to start TLS")
+                self.connection = server.tls_context.wrap_socket(self.connection, server_side=True)
+                self.rfile = self.connection.makefile("rb")
+                self.wfile = self.connection.makefile("wb", buffering=0)
+                with server.lock:
+                    server.tls_sessions += 1
             elif command == b"STARTTLS":
                 self._send(b"454 4.7.0 TLS not available due to temporary reason")
             elif command == b"MAIL":
@@ -149,7 +156,9 @@ class FixtureServer(ThreadingTCPServer):
         self.lock = threading.Lock()
         self.banner = options.get("banner", b"220 fixture.example.org ESMTP oikko fixture")
         self.mail_reply = options.get("mail_reply")
-        self.advertise_starttls = options.get("advertise_starttls", False)
+        self.tls_context = options.get("tls_context")
+        self.tls_sessions = 0
+        self.advertise_starttls = options.get("advertise_starttls", self.tls_context is not None)
         self.advertise_smtputf8 = options.get("advertise_smtputf8", True)
         self.delay_s = options.get("delay_s", 0)
         self.slow_s = options.get("slow_s", 0)

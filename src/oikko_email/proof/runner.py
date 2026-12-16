@@ -54,7 +54,11 @@ class ProofServices(Services):
     """The normal services, with the limits between them and the network."""
 
     def __init__(self, store, domains: set[str], folder: Path, *, sessions: int = 2, **options):
-        limits = {key: options.pop(key) for key in ("per_domain", "total") if key in options}
+        limits = {
+            key: options.pop(key)
+            for key in ("per_domain", "total", "accept_listed")
+            if key in options
+        }
         super().__init__(store, **options)
         self._routing = only(domains, self._routing)
         real = super()._prober()
@@ -205,6 +209,9 @@ class Run:
                 if isinstance(item, int):
                     entry["company"] = company_of(self.people[item])
             except RunStopped:
+                return
+            except Exception:  # one bad server must not end the run; the item stays to do
+                logger.exception("proof_item_failed")
                 return
             log.add(entry)
             finished.append(entry)

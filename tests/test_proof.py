@@ -125,3 +125,25 @@ def test_verifier_cases_have_known_truth(setup, store):  # noqa: F811
     assert entries["known@fixture.example.org"]["result"]["status"] == "valid"
     fakes = [e["result"]["status"] for e in entries.values() if e["truth"] == "fake"]
     assert "valid" not in fakes and "invalid" in fakes
+
+
+def test_a_server_that_names_a_blocklist_stops_the_run(store, tmp_path):  # noqa: F811
+    banner = b"554 5.7.1 Client host blocked using Spamhaus PBL"
+    with running_fixture(banner=banner) as server:
+        route = fixture_routes("fixture.example.org")
+        domains = {"fixture.example.org"}
+        guard = Guard(prober(server), domains, tmp_path / "a.jsonl")
+        guard.probe_domain("fixture.example.org", route, [])
+        assert "blocklist" in guard.stopped and guard.refused["fixture.example.org"]
+        allowed = Guard(prober(server), domains, tmp_path / "b.jsonl", accept_listed=True)
+        allowed.probe_domain("fixture.example.org", route, [])
+        assert allowed.stopped is None
+
+
+def test_one_crash_does_not_end_the_run(setup, monkeypatch):
+    server, build, folder = setup
+    run = build()
+    real = run._find_one
+    monkeypatch.setattr(run, "_find_one", lambda i: 1 / 0 if i == 1 else real(i))
+    assert len(run.find()) == 3
+    assert [e["key"] for e in build().find()] == ["1"]  # still to do

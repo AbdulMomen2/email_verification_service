@@ -119,6 +119,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     prove.add_argument("--retry", action="store_true", help="Ask again where no answer is final.")
     prove.add_argument("--own", type=Path, help="Mailboxes you own, one per line.")
     prove.add_argument("--per-company", type=int, default=8, help="Recipient checks per company.")
+    prove.add_argument(
+        "--accept-listed",
+        action="store_true",
+        help="Go on although this address is on a blocklist; refusals are expected.",
+    )
     prove.add_argument("--total", type=int, default=700, help="Recipient checks in total.")
     bulk = commands.add_parser("verify-file", help="Generate email-only reports.")
     bulk.add_argument("input", type=Path)
@@ -297,10 +302,16 @@ def _prove(args) -> int:
         identity=identity,
         per_domain=args.per_company,
         total=args.total,
+        accept_listed=args.accept_listed,
     )
     folder = args.folder / "dry-run" if args.dry_run else args.folder
     folder.mkdir(mode=0o700, exist_ok=True)
-    run = Run(services, people, folder, check_ip=lambda: None if args.dry_run else listed_on())
+    run = Run(
+        services,
+        people,
+        folder,
+        check_ip=lambda: None if args.dry_run or args.accept_listed else listed_on(),
+    )
     if args.part == "finder":
         entries = run.find(args.limit, args.retry)
     else:
