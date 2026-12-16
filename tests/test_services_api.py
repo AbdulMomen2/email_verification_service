@@ -41,6 +41,7 @@ def store():
             " DELETE FROM verifier_results WHERE tenant LIKE 'svc-%%';"
             " TRUNCATE suppression, lookup_requests, verification_attempts, provider_canaries;"
             " TRUNCATE verifier_domains, finder_domain_patterns;"
+            " DELETE FROM app_suppressions WHERE tenant LIKE 'svc-%%';"
             " DELETE FROM service_usage WHERE tenant LIKE 'svc-%%'"
         )
     return store
@@ -424,7 +425,7 @@ async def test_lookups_are_kept_searched_exported_and_deleted(client):
         return response.json()
 
     page = await listed(kind="verify")
-    assert page["total"] == 3 and page["counts"] == {"valid": 1, "invalid": 2}
+    assert page["total"] == 3
     assert page["lookups"][0]["query"] == {"email": "bad"}
     assert (await listed(kind="verify", status="valid"))["total"] == 1
     assert (await listed(kind="verify", q="KNOWN@"))["total"] == 1
@@ -463,7 +464,7 @@ async def test_job_rows_are_searched_renamed_and_resumed(client, store, services
 
     found = (await client.get(f"{path}/rows", params={"q": "boise"}, headers=ALPHA)).json()
     assert found["total"] == 1 and found["rows"][0]["status"] == "unknown"
-    ranked = await client.get(f"{path}/rows", params={"sort": "confidence"}, headers=ALPHA)
+    ranked = await client.get(f"{path}/rows", params={"sort": "-confidence"}, headers=ALPHA)
     assert [row["status"] for row in ranked.json()["rows"]] == ["valid", "unknown"]
     export = await client.get(f"{path}/export", params={"rows": "1"}, headers=ALPHA)
     assert [row["City"] for row in csv.DictReader(io.StringIO(export.text))] == ["Boise"]
@@ -481,3 +482,58 @@ async def test_job_rows_are_searched_renamed_and_resumed(client, store, services
     with store.connect() as connection:
         connection.execute("DELETE FROM list_job_rows WHERE status = 'unknown'")
     assert (await client.post(f"{path}/resume", headers=ALPHA)).status_code == 409
+
+
+@pytest.mark.anyio
+async def test_results_are_filtered_sorted_counted_and_blocked_together(client, store, services):
+    emails = ["known", "missing", "blocked"]
+    rows = "".join(
+        f"{name}@fixture.example.org,{city}\n" for name, city in zip(emails, "CBA", strict=True)
+    )
+    content = (
+        b"Email,City\n" + rows.encode() + b"owner@m365.example.org,\nx@catchall.example.org,D\n"
+    )
+    imported = (await client.post("/api/v1/imports", content=content, headers=ALPHA)).json()
+    body = {"import_id": imported["import_id"], "job_type": "verify"}
+    job = (await client.post("/api/v1/list-jobs", json=body, headers=ALPHA)).json()
+    drain(store, services)
+    path = f"/api/v1/list-jobs/{job['id']}"
+
+    async def cities(**params):
+        page = (await client.get(f"{path}/rows", params=params, headers=ALPHA)).json()
+        assert page["total"] == len(page["rows"])
+        return [row["result"]["input"][1] for row in page["rows"]]
+
+    assert await cities(sort="column:1") == ["A", "B", "C", "D", ""]  # empty cells last
+    assert await cities(sort="-column:1") == ["D", "C", "B", "A", ""]
+    assert await cities(status="valid,unknown", sort="email") == ["A", "C", ""]
+    assert await cities(provider="google") == [] and len(await cities(days=1)) == 5
+    for sort in ("status; DROP TABLE list_jobs", "column:x", "result", "column:1)--"):
+        bad = await client.get(f"{path}/rows", params={"sort": sort}, headers=ALPHA)
+        assert bad.status_code == 422, sort
+
+    facets = (await client.get(f"{path}/facets", params={"status": "valid"}, headers=ALPHA)).json()
+    assert facets["status"] == {"valid": 2, "invalid": 1, "unknown": 1, "risky": 1}
+    assert facets["provider"] == {"self_hosted": 2} and facets["gateway"] == {"none": 2}
+    assert (await client.get(f"{path}/facets", headers=BETA)).status_code == 404
+
+    chosen = {"matching": {"status": "valid"}}
+    assert (await client.post(f"{path}/block", json=chosen, headers=BETA)).status_code == 404
+    assert (await client.post(f"{path}/block", json={}, headers=ALPHA)).status_code == 422
+    done = (await client.post(f"{path}/block", json=chosen, headers=ALPHA)).json()
+    assert done == {"added": 2, "already_present": 0, "invalid": 0}
+    shown = (await client.get(f"{path}/rows", headers=ALPHA)).json()["rows"]
+    assert [row["status"] for row in shown].count("do_not_mail") == 2
+    facets = (await client.get(f"{path}/facets", headers=ALPHA)).json()["status"]
+    assert facets == {"do_not_mail": 2, "invalid": 1, "unknown": 1, "risky": 1}
+
+    for email in ("known@fixture.example.org", "missing@fixture.example.org"):
+        await client.post("/api/v1/verify", json={"email": email}, headers=BETA)
+    counts = await client.get("/api/v1/lookups/facets", params={"kind": "verify"}, headers=BETA)
+    assert counts.json()["status"] == {"valid": 1, "invalid": 1}  # blocked only for alpha
+    everything = {"kind": "verify", "matching": {"status": "invalid"}}
+    for headers, deleted in ((ALPHA, 0), (BETA, 1)):
+        reply = await client.post("/api/v1/lookups/delete", json=everything, headers=headers)
+        assert reply.json() == {"deleted": deleted}
+    unsafe = await client.post("/api/v1/lookups/delete", json={"matching": {}}, headers=BETA)
+    assert unsafe.status_code == 422

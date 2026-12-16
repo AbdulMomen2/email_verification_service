@@ -24,7 +24,7 @@ export default function Find({ route }) {
     setRunning(list => [...list, label]);
     try {
       const { result } = await api("/svc/find", { method: "POST", body: { person } });
-      setQuery({ status: "", q: "", page: "", open: result.request_id });
+      setQuery({ status: "", provider: "", gateway: "", days: "", q: "", sort: "", page: "", open: result.request_id });
     } finally {
       setRunning(list => list.filter(item => item !== label));
       setRefresh(value => value + 1);
@@ -51,12 +51,8 @@ export default function Find({ route }) {
   }
 
   return (
-    <SplitPage panelLabel="Find an email" panel={(
-      <form onSubmit={submit} noValidate className="space-y-4 p-4">
-        <div className="flex h-8 items-center justify-between gap-2">
-          <h1 className="text-base font-semibold">Find an email</h1>
-          <LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>
-        </div>
+    <SplitPage title="Find an email" action={<LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>} panel={(
+      <form onSubmit={submit} noValidate className="space-y-4 overflow-y-auto px-4 pb-4">
         <Field label="Full name" error={errors.name}>
           {id => <Input id={id} ref={nameInput} name="person" autoComplete="off" maxLength={200} aria-invalid={Boolean(errors.name)} value={form.name} onChange={change("name")} placeholder="Jane Doe…" />}
         </Field>

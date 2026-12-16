@@ -9,7 +9,7 @@ export const VERIFY_STATUS = {
   accept_all: { label: "Accept-all", tone: "amber", help: "The domain accepts every address, so this mailbox can’t be confirmed. The score estimates how likely it is to exist." },
   risky: { label: "Risky", tone: "amber", help: "Mail may be delivered, but the address is a role inbox, disposable, full, or can’t be confirmed." },
   unknown: { label: "Unknown", tone: "slate", help: "The mail server gave no definite answer." },
-  do_not_mail: { label: "Blocked", tone: "red", help: "This address is blocked." },
+  do_not_mail: { label: "Blocked", tone: "red", help: "It is not checked or exported." },
 };
 
 export const FIND_STATUS = {
@@ -69,7 +69,7 @@ export const SUB_STATUS = {
   timeout: "The server did not answer in time",
   cannot_verify: "The server does not reveal whether mailboxes exist",
   infra_error: "The mail server refused this server’s IP address",
-  suppressed: "Blocked: this address must not be contacted",
+  suppressed: "This address must not be contacted",
   all_candidates_rejected: "Every likely address was rejected",
   no_work_email_likely: "Role unlikely to have a work mailbox",
   ambiguous_person: "Several people share this name",

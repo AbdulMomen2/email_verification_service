@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import psycopg
 
 from oikko_email import settings
+from oikko_email.saas.result_filter import NO_FILTER, ResultFilter, order_by, status_now
 
 logger = logging.getLogger(__name__)
 
@@ -234,23 +235,33 @@ class CanaryStore:
         ]
 
 
-_SEARCHED = ", ".join(
-    [
-        *(
-            f"payload->>'{key}'"
-            for key in ("email", "full_name", "first_name", "last_name", "domain", "website")
-        ),
-        "payload->>'company'",
-        "result->>'email'",
-    ]
+_PERSON = (
+    "coalesce(nullif(payload->>'full_name', ''),"
+    " concat_ws(' ', payload->>'first_name', payload->>'last_name'))"
 )
-
-
-def contains(text: str) -> str:
-    """An ILIKE pattern that matches the text literally."""
-    for char in "\\%_":
-        text = text.replace(char, "\\" + char)
-    return f"%{text.strip()}%"
+_COMPANY = (
+    "coalesce(nullif(payload->>'domain', ''), nullif(payload->>'website', ''),"
+    " nullif(payload->>'company', ''))"
+)
+_LOOKUP = {
+    "status": status_now(
+        "result->>'status'",
+        "lower(coalesce(result->>'normalized', result->>'email'))",
+        "lookup_requests.tenant",
+    ),
+    "provider": "coalesce(result->>'provider_class', 'none')",
+    "gateway": "coalesce(result->>'gateway_type', result->'verification'->>'gateway_type', 'none')",
+    "checked": "created_at",
+    "text": f"concat_ws(' ', payload->>'email', {_PERSON}, payload->>'domain',"
+    " payload->>'website', payload->>'company', result->>'email')",
+}
+_LOOKUP_ORDER = {
+    **{key: _LOOKUP[key] for key in ("status", "provider", "checked")},
+    "confidence": "(result->>'confidence')::numeric",
+    "email": "lower(nullif(coalesce(result->>'email', payload->>'email'), ''))",
+    "person": f"lower({_PERSON})",
+    "company": f"lower({_COMPANY})",
+}
 
 
 class LookupStore:
@@ -300,51 +311,48 @@ class LookupStore:
         tenant: str,
         kind: str,
         *,
-        status: str | None = None,
-        text: str = "",
+        filters: ResultFilter = NO_FILTER,
         ids: list[str] | None = None,
+        sort: str = "-checked",
         offset: int = 0,
         limit: int = 50,
     ) -> dict:
-        """Newest first, with the totals per status for the same search."""
-        where = "tenant = %s AND kind = %s AND expires_at > now()"
-        params: list = [tenant, kind]
-        if text.strip():
-            where += f" AND concat_ws(' ', {_SEARCHED}) ILIKE %s"
-            params.append(contains(text))
-        if ids is not None:
-            where += " AND id = ANY(%s)"
-            params.append(ids)
+        """One page of the kept lookups, and how many match."""
+        source, params = self._source(tenant, kind, filters, ids)
+        order, values = order_by(sort, _LOOKUP_ORDER)
         with self.store.connect() as connection:
-            counts = {
-                row["status"]: row["n"]
-                for row in connection.execute(
-                    "SELECT result->>'status' AS status, count(*) AS n FROM lookup_requests"
-                    f" WHERE {where} GROUP BY 1",
-                    params,
-                ).fetchall()
-            }
-            if status:
-                where += " AND result->>'status' = ANY(%s)"
-                params.append(status.split(","))
+            total = connection.execute(f"SELECT count(*) AS n {source}", params).fetchone()["n"]
             rows = connection.execute(
                 "SELECT id, kind, status, payload, result, retry_at, created_at, finished_at"
-                f" FROM lookup_requests WHERE {where}"
-                " ORDER BY created_at DESC, id OFFSET %s LIMIT %s",
-                [*params, offset, limit],
+                f" {source} ORDER BY {order}, created_at DESC, id OFFSET %s LIMIT %s",
+                [*params, *values, offset, limit],
             ).fetchall()
-        wanted = status.split(",") if status else counts
-        return {
-            "total": sum(counts.get(key, 0) for key in wanted),
-            "counts": counts,
-            "rows": [dict(row) for row in rows],
-        }
+        return {"total": total, "rows": [dict(row) for row in rows]}
 
-    def delete(self, tenant: str, ids: list[str]) -> int:
+    def facets(self, tenant: str, kind: str, filters: ResultFilter) -> dict:
+        source, params = self._source(tenant, kind, NO_FILTER, None)
         with self.store.connect() as connection:
-            return connection.execute(
-                "DELETE FROM lookup_requests WHERE tenant = %s AND id = ANY(%s)", (tenant, ids)
-            ).rowcount
+            return filters.facets(connection, source, params, _LOOKUP)
+
+    def delete(
+        self, tenant: str, kind: str | None, filters: ResultFilter, ids: list[str] | None
+    ) -> int:
+        source, params = self._source(tenant, kind, filters, ids)
+        with self.store.connect() as connection:
+            return connection.execute(f"DELETE {source}", params).rowcount
+
+    @staticmethod
+    def _source(tenant, kind, filters, ids) -> tuple[str, list]:
+        source = "FROM lookup_requests WHERE tenant = %s AND expires_at > now()"
+        params: list = [tenant]
+        if kind:
+            source += " AND kind = %s"
+            params.append(kind)
+        if ids is not None:
+            source += " AND id = ANY(%s)"
+            params.append(ids)
+        where, values = filters.where(_LOOKUP)
+        return source + where, [*params, *values]
 
     def get(self, tenant: str, request_id: str) -> dict | None:
         with self.store.connect() as connection:

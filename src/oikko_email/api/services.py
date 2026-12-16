@@ -6,6 +6,7 @@ MCP clients, and under /api/app/svc for the signed-in web app.
 
 import asyncio
 import json
+import re
 from collections.abc import Callable
 from dataclasses import asdict
 from typing import Annotated, Literal
@@ -23,6 +24,7 @@ from oikko_email.ingest import IngestError, Mapping, detect_mapping, read_table
 from oikko_email.pipeline.export import stream_csv
 from oikko_email.pipeline.lookups import new_request_id
 from oikko_email.pipeline.store import ListStore
+from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
 from oikko_email.saas.verification_store import AttemptStore
 from oikko_email.verification.address import inspect_address
@@ -121,8 +123,75 @@ class JobPatch(BaseModel):
     name: str = Field(min_length=1, max_length=160)
 
 
-class LookupIds(BaseModel):
-    ids: list[str] = Field(min_length=1, max_length=500)
+Kind = Literal["verify", "find"]
+
+
+class FilterIn(BaseModel):
+    """The same filters in a query string and in a request body."""
+
+    status: str = Field(default="", max_length=200)
+    provider: str = Field(default="", max_length=400)
+    gateway: str = Field(default="", max_length=400)
+    days: int | None = Field(default=None, ge=1, le=3650, description="Checked within N days")
+    q: str = Field(default="", max_length=200)
+
+    def to_filter(self) -> ResultFilter:
+        return ResultFilter(self.status, self.provider, self.gateway, self.days, self.q)
+
+    def keeps(self, status: str) -> bool:
+        """A row suppressed since the check no longer has the status asked for."""
+        return not self.status or status in self.status.split(",")
+
+
+class LookupPageIn(FilterIn):
+    kind: Kind
+    sort: str = Field(default="-checked", max_length=40)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=50, ge=1, le=200)
+
+
+class LookupExportIn(FilterIn):
+    kind: Kind
+    ids: str | None = Field(default=None, max_length=20_000)
+
+
+class RowPageIn(FilterIn):
+    sort: str = Field(default="row", max_length=40)
+    offset: int = Field(default=0, ge=0)
+    limit: int = Field(default=100, ge=1, le=500)
+
+
+class RowExportIn(FilterIn):
+    rows: str | None = Field(default=None, max_length=20_000, pattern=r"^\d{1,9}(,\d{1,9})*$")
+
+
+class LookupSelection(BaseModel):
+    """Chosen lookups, or everything of one kind that matches a filter."""
+
+    ids: list[str] | None = Field(default=None, min_length=1, max_length=500)
+    kind: Kind | None = None
+    matching: FilterIn | None = None
+
+    @model_validator(mode="after")
+    def one_of(self):
+        if bool(self.ids) == bool(self.matching):
+            raise ValueError("Send either ids or matching")
+        if self.matching and not self.kind:
+            raise ValueError("Send kind with matching")
+        return self
+
+
+class RowSelection(BaseModel):
+    """Chosen rows of a list, or every row that matches a filter."""
+
+    rows: list[int] | None = Field(default=None, min_length=1, max_length=500)
+    matching: FilterIn | None = None
+
+    @model_validator(mode="after")
+    def one_of(self):
+        if bool(self.rows) == bool(self.matching):
+            raise ValueError("Send either rows or matching")
+        return self
 
 
 class BouncesIn(BaseModel):
@@ -234,66 +303,105 @@ def create_services_router(
         )
         return {"recorded": added, "ignored": len(body.emails) - len(normalized)}
 
+    def all_lookups(tenant: str, kind: str | None, filters: FilterIn, ids: list[str] | None):
+        offset = 0
+        while batch := services.lookups().search(
+            tenant, kind, filters=filters.to_filter(), ids=ids, offset=offset, limit=500
+        )["lookups"]:
+            yield from (item for item in batch if filters.keeps(item["result"]["status"]))
+            offset += len(batch)
+
+    def all_rows(tenant: str, job_id: UUID, filters: FilterIn, numbers: list[int] | None):
+        offset = 0
+        while batch := lists().rows(
+            tenant,
+            job_id,
+            filters=filters.to_filter(),
+            row_numbers=numbers,
+            offset=offset,
+            limit=500,
+        ):
+            yield from (row for row in batch if filters.keeps(row["status"]))
+            offset += len(batch)
+
+    def block(tenant: str, results) -> dict:
+        """Put result addresses on the workspace's own list."""
+        from oikko_email.saas.store import AppStore
+
+        emails = dict.fromkeys(
+            address
+            for result in results
+            if (address := result.get("normalized") or result.get("email")) and "@" in address
+        )
+        return AppStore(services.store).add_suppressions(
+            tenant, None, [("EMAIL", email, "") for email in emails], "results"
+        )
+
+    async def sorted_page(function):
+        try:
+            return await run_in_threadpool(function)
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
+
     @router.get("/lookups", operation_id="listLookups")
-    async def list_lookups(
-        tenant: Tenant,
-        kind: Literal["verify", "find"],
-        status: Annotated[str | None, Query(max_length=200)] = None,
-        q: Annotated[str, Query(max_length=200)] = "",
-        offset: Annotated[int, Query(ge=0)] = 0,
-        limit: Annotated[int, Query(ge=1, le=200)] = 50,
-    ) -> dict:
-        """The workspace's single lookups, newest first, with totals per status."""
+    async def list_lookups(tenant: Tenant, page: Annotated[LookupPageIn, Query()]) -> dict:
+        """The workspace's single lookups, newest first unless sorted otherwise."""
+        database()
+        return await sorted_page(
+            lambda: services.lookups().search(
+                tenant,
+                page.kind,
+                filters=page.to_filter(),
+                sort=page.sort,
+                offset=page.offset,
+                limit=page.limit,
+            )
+        )
+
+    @router.get("/lookups/facets", operation_id="countLookups")
+    async def lookup_facets(tenant: Tenant, page: Annotated[LookupPageIn, Query()]) -> dict:
+        """How many lookups each status, provider and gateway has."""
         database()
         return await run_in_threadpool(
-            lambda: services.lookups().search(
-                tenant, kind, status=status, text=q, offset=offset, limit=limit
-            )
+            services.lookups().store.facets, tenant, page.kind, page.to_filter()
         )
 
     @router.get("/lookups/export", operation_id="exportLookups")
     async def export_lookups(
-        tenant: Tenant,
-        kind: Literal["verify", "find"],
-        status: Annotated[str | None, Query(max_length=200)] = None,
-        q: Annotated[str, Query(max_length=200)] = "",
-        ids: Annotated[str | None, Query(max_length=20_000)] = None,
+        tenant: Tenant, query: Annotated[LookupExportIn, Query()]
     ) -> StreamingResponse:
         database()
         columns = (
             ["email"]
-            if kind == "verify"
+            if query.kind == "verify"
             else ["full_name", "first_name", "last_name", "domain", "website", "company"]
         )
-        chosen = ids.split(",") if ids else None
-
-        def lookups():
-            offset = 0
-            while True:
-                batch = services.lookups().search(
-                    tenant, kind, status=status, text=q, ids=chosen, offset=offset, limit=500
-                )["lookups"]
-                if not batch:
-                    return
-                for item in batch:
-                    if not status or item["result"]["status"] in status.split(","):
-                        yield item
-                offset += len(batch)
-
-        found = await run_in_threadpool(lambda: list(lookups()))
+        ids = query.ids.split(",") if query.ids else None
+        found = await run_in_threadpool(lambda: list(all_lookups(tenant, query.kind, query, ids)))
         table = [[item["query"].get(column, "") for column in columns] for item in found]
+        results = ((index, item["result"]) for index, item in enumerate(found))
         return StreamingResponse(
-            stream_csv(columns, table, ((i, item["result"]) for i, item in enumerate(found)), kind),
+            stream_csv(columns, table, results, query.kind),
             media_type="text/csv; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="oikko-{kind}.csv"'},
+            headers={"Content-Disposition": f'attachment; filename="oikko-{query.kind}.csv"'},
         )
 
     @router.post("/lookups/delete", operation_id="deleteLookups")
-    async def delete_lookups(body: LookupIds, tenant: Tenant) -> dict:
+    async def delete_lookups(body: LookupSelection, tenant: Tenant) -> dict:
         database()
+        filters = (body.matching or FilterIn()).to_filter()
         return {
-            "deleted": await run_in_threadpool(services.lookups().store.delete, tenant, body.ids)
+            "deleted": await run_in_threadpool(
+                services.lookups().store.delete, tenant, body.kind, filters, body.ids
+            )
         }
+
+    @router.post("/lookups/block", operation_id="blockLookups")
+    async def block_lookups(body: LookupSelection, tenant: Tenant) -> dict:
+        """Add the addresses of these results to the workspace's blocked list."""
+        database()
+        chosen = all_lookups(tenant, body.kind, body.matching or FilterIn(), body.ids)
+        return await run_in_threadpool(lambda: block(tenant, (i["result"] for i in chosen)))
 
     @router.get("/lookups/{request_id}", operation_id="getLookup")
     async def lookup(request_id: str, tenant: Tenant) -> dict:
@@ -482,74 +590,56 @@ def create_services_router(
         )
 
     @router.get("/list-jobs/{job_id}/rows", operation_id="getListJobRows")
-    async def rows(
-        job_id: UUID,
-        tenant: Tenant,
-        status: Annotated[str | None, Query(max_length=200)] = None,
-        q: Annotated[str, Query(max_length=200)] = "",
-        sort: Literal["row", "status", "confidence"] = "row",
-        offset: Annotated[int, Query(ge=0)] = 0,
-        limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    ) -> dict:
+    async def rows(job_id: UUID, tenant: Tenant, page: Annotated[RowPageIn, Query()]) -> dict:
         job = await owned(tenant, job_id)
-        items = await run_in_threadpool(
+        items = await sorted_page(
             lambda: lists().rows(
-                tenant, job_id, status=status, text=q, sort=sort, offset=offset, limit=limit
+                tenant,
+                job_id,
+                filters=page.to_filter(),
+                sort=page.sort,
+                offset=page.offset,
+                limit=page.limit,
             )
-        )
-        total = await run_in_threadpool(
-            lambda: lists().count_rows(tenant, job_id, status=status, text=q)
         )
         return {
             "job_id": job["id"],
-            "offset": offset,
-            "limit": limit,
-            "total": total,
+            "offset": page.offset,
+            "limit": page.limit,
+            "total": await run_in_threadpool(lists().count_rows, tenant, job_id, page.to_filter()),
             "rows": items,
         }
 
+    @router.get("/list-jobs/{job_id}/facets", operation_id="countListJobRows")
+    async def row_facets(job_id: UUID, tenant: Tenant, page: Annotated[RowPageIn, Query()]) -> dict:
+        """How many rows each status, provider and gateway has."""
+        await owned(tenant, job_id)
+        return await run_in_threadpool(lists().facets, tenant, job_id, page.to_filter())
+
+    @router.post("/list-jobs/{job_id}/block", operation_id="blockListJobRows")
+    async def block_rows(job_id: UUID, body: RowSelection, tenant: Tenant) -> dict:
+        """Add the addresses of these rows to the workspace's blocked list."""
+        await owned(tenant, job_id)
+        chosen = all_rows(tenant, job_id, body.matching or FilterIn(), body.rows)
+        return await run_in_threadpool(lambda: block(tenant, (row["result"] for row in chosen)))
+
     @router.get("/list-jobs/{job_id}/export", operation_id="exportListJob")
     async def export(
-        job_id: UUID,
-        tenant: Tenant,
-        status: Annotated[str | None, Query(max_length=200)] = None,
-        q: Annotated[str, Query(max_length=200)] = "",
-        rows: Annotated[
-            str | None, Query(max_length=20_000, pattern=r"^\d{1,9}(,\d{1,9})*$")
-        ] = None,
+        job_id: UUID, tenant: Tenant, query: Annotated[RowExportIn, Query()]
     ) -> StreamingResponse:
         job = await owned(tenant, job_id)
-        chosen = [int(number) for number in rows.split(",")] if rows else None
-        store = lists()
+        numbers = [int(number) for number in query.rows.split(",")] if query.rows else None
         imported = await run_in_threadpool(
-            store.get_import, tenant, UUID(job["import_id"]), content=True
+            lists().get_import, tenant, UUID(job["import_id"]), content=True
         )
         table = await run_in_threadpool(read_table, bytes(imported["content"]))
-
-        def results():
-            offset = 0
-            while True:
-                batch = store.rows(
-                    tenant,
-                    job_id,
-                    status=status,
-                    text=q,
-                    row_numbers=chosen,
-                    offset=offset,
-                    limit=500,
-                )
-                if not batch:
-                    return
-                for row in batch:
-                    # A row suppressed since the check no longer has the status asked for.
-                    if not status or row["status"] in status.split(","):
-                        yield row["row_no"], row["result"]
-                offset += len(batch)
-
-        suffix = f"-{status.replace(',', '-')}" if status else ""
+        results = (
+            (row["row_no"], row["result"]) for row in all_rows(tenant, job_id, query, numbers)
+        )
+        suffix = "-" + re.sub(r"[^a-z_]+", "-", query.status) if query.status else ""
         filename = f"oikko-{job['job_type']}-{job['id'][:8]}{suffix}.csv"
         return StreamingResponse(
-            stream_csv(table.columns, table.rows, results(), job["job_type"]),
+            stream_csv(table.columns, table.rows, results, job["job_type"]),
             media_type="text/csv; charset=utf-8",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )

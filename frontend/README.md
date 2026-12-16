@@ -41,8 +41,8 @@ For an existing PostgreSQL server, use the
 - `lib/router.js`: hash routes. Filters, page and the open result are in the URL.
 - `lib/api.js`: every request, its timeout, and the message shown for each failure. Losing
   the server shows a bar (`ui/connection.jsx`); pages reload when it answers again.
-- `ui/kit.jsx`: shared controls. `ui/grid.jsx`: results tables. `ui/Lookups.jsx`: the results
-  view of Find and Verify. `ui/ResultPanel.jsx`: the details panel.
+- `ui/kit.jsx`: shared controls. `ui/Results.jsx`: filters, sort, columns and
+  selection for every results table (`ui/grid.jsx`). `ui/Lookups.jsx`: Find and Verify. `ui/ResultPanel.jsx`: the details panel.
 - Colours come from the variables in `styles.css`. Chrome is neutral; colour marks verdicts
   and the main action.
 

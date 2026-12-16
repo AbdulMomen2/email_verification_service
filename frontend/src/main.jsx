@@ -118,7 +118,7 @@ function App() {
     window.location.hash = "#/find";
   }
   return (
-    <Shell user={user} features={features} section={route.section} dark={dark} onTheme={() => setDark(value => !value)} onLogout={logout}>
+    <Shell user={user} features={features} section={route.section} openId={route.id} dark={dark} onTheme={() => setDark(value => !value)} onLogout={logout}>
       <PageBoundary page={`${route.section}/${route.id}`}><Page route={route} user={user} onUser={loadUser} features={features} /></PageBoundary>
     </Shell>
   );

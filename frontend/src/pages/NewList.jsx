@@ -1,11 +1,12 @@
-import { FileSpreadsheet } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ClipboardPaste, FileSpreadsheet, Upload } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.js";
 import { number } from "../lib/format.js";
 import { takeHandOff } from "../lib/handoff.js";
 import { go } from "../lib/router.js";
 import { FIELDS, MODES, modesFor } from "../lib/verdict.js";
-import { Button, cx, ErrorNote, Field, FilePicker, Input, LinkButton, Select, Textarea, useToast } from "../ui/kit.jsx";
+import { Button, cx, ErrorNote, Field, Input, LinkButton, Select, Spinner, Textarea, useToast } from "../ui/kit.jsx";
+import { LIST_STARTED } from "../ui/listActions.jsx";
 
 const MAX_BYTES = 64 * 1024 * 1024;
 const TYPES = /\.(csv|tsv|txt|xlsx|json)$/i;
@@ -13,7 +14,9 @@ const TYPES = /\.(csv|tsv|txt|xlsx|json)$/i;
 export default function NewList({ onCreated, canCancel }) {
   const toast = useToast();
   const [paste, setPaste] = useState("");
-  const [file, setFile] = useState(null);
+  const [typing, setTyping] = useState(false);
+  const [over, setOver] = useState(false);
+  const input = useRef(null);
   const [imported, setImported] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
@@ -32,7 +35,7 @@ export default function NewList({ onCreated, canCancel }) {
     }
   }
   async function choose(chosen) {
-    setFile(chosen);
+    setError(null);
     if (!TYPES.test(chosen.name)) return setError(new Error("Choose a CSV, TSV, TXT, XLSX or JSON file. Save older .xls files as .xlsx first."));
     if (!chosen.size) return setError(new Error("This file is empty."));
     if (chosen.size > MAX_BYTES) return setError(new Error("This file is larger than 64 MB. Split it and upload the parts."));
@@ -51,21 +54,66 @@ export default function NewList({ onCreated, canCancel }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const fromText = useCallback((text, name = "Pasted list") => {
+    setPaste(text);
+    upload(new TextEncoder().encode(text), "pasted.csv", name);
+  }, []);
+  // Ctrl+V anywhere on this page, unless the user is typing in a field.
+  useEffect(() => {
+    if (imported || busy) return undefined;
+    const pasted = event => {
+      if (event.target.closest?.("input, textarea, dialog")) return;
+      const [first] = event.clipboardData.files;
+      const text = event.clipboardData.getData("text");
+      if (!first && !text.trim()) return;
+      event.preventDefault();
+      if (first) choose(first); else fromText(text);
+    };
+    document.addEventListener("paste", pasted);
+    return () => document.removeEventListener("paste", pasted);
+  }, [imported, busy, fromText]);
+  async function pasteNow() {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text.trim()) fromText(text); else setError(new Error("The clipboard has no text. Copy your rows first."));
+    } catch {
+      setTyping(true); // the browser does not allow reading the clipboard: paste into the box
+    }
+  }
+
   if (imported) {
-    return <MapColumns imported={imported} onBack={() => { setImported(null); setFile(null); setError(null); }} onStarted={job => { toast.success("List started"); onCreated(); go(`#/jobs/${job.id}`); }} />;
+    return <MapColumns imported={imported} onBack={() => { setImported(null); setError(null); }} onStarted={job => { toast.success("List started"); onCreated(); window.dispatchEvent(new Event(LIST_STARTED)); go(`#/jobs/${job.id}`); }} />;
   }
   return (
     <div className="flex-1 overflow-y-auto">
-      <div className="mx-auto max-w-2xl space-y-5 px-4 py-8 lg:px-8">
+      <div className="mx-auto max-w-2xl space-y-4 px-4 py-8 lg:px-8">
         <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-semibold">New list</h2>{canCancel && <LinkButton size="sm" variant="ghost" href="#/jobs">Cancel</LinkButton>}</div>
-        <FilePicker accept=".csv,.tsv,.txt,.xlsx,.json" file={busy ? file : null} onFile={choose} hint="CSV, TSV, Excel (.xlsx) or JSON, up to 64 MB" />
-        <form className="space-y-3" onSubmit={event => { event.preventDefault(); upload(new TextEncoder().encode(paste), "pasted.csv", "Pasted list"); }}>
-          <Field label="Or paste rows" hint="Emails, or names with a company, one per line">
-            {id => <Textarea id={id} name="rows" rows={6} autoComplete="off" spellCheck={false} value={paste} onChange={event => setPaste(event.target.value)} placeholder={"Jane Doe, acme.com…"} />}
-          </Field>
-          <ErrorNote error={error} />
-          <Button type="submit" busy={busy} disabled={!paste.trim()}>Continue with pasted rows</Button>
-        </form>
+        <div onDragOver={event => { event.preventDefault(); setOver(true); }} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOver(false); }}
+          onDrop={event => { event.preventDefault(); setOver(false); const [dropped] = event.dataTransfer.files; const text = event.dataTransfer.getData("text"); if (dropped) choose(dropped); else if (text.trim()) fromText(text); }}
+          className={cx("rounded-xl border border-dashed px-5 py-8 text-center transition-colors", over ? "border-brand-400 bg-brand-600/10" : "border-slate-400/60")}>
+          {busy ? <div role="status" className="flex items-center justify-center gap-2.5 py-8 text-sm"><Spinner />Reading your list…</div> : (
+            <>
+              <Upload className="mx-auto size-6 text-muted" aria-hidden="true" />
+              <p className="mt-3 text-sm font-medium">Drop a file or paste rows</p>
+              <p className="mt-1 text-[13px] text-muted">CSV, TSV, Excel (.xlsx) or JSON, up to 64&nbsp;MB</p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <Button variant="primary" icon={FileSpreadsheet} onClick={() => input.current.click()}>Choose file</Button>
+                <Button icon={ClipboardPaste} onClick={pasteNow}>Paste</Button>
+                {!typing && <Button variant="ghost" onClick={() => setTyping(true)}>Type rows</Button>}
+              </div>
+              <input ref={input} type="file" aria-label="Choose a list file" accept=".csv,.tsv,.txt,.xlsx,.json" className="sr-only" tabIndex={-1} onChange={event => { const [chosen] = event.target.files; event.target.value = ""; if (chosen) choose(chosen); }} />
+            </>
+          )}
+          {typing && !busy && (
+            <form className="mt-5 space-y-3 text-left" onSubmit={event => { event.preventDefault(); if (paste.trim()) fromText(paste); else setError(new Error("Enter at least one row")); }}>
+              <Field label="Rows" hint="Emails, or names with a company, one per line">
+                {id => <Textarea id={id} name="rows" rows={6} autoFocus autoComplete="off" spellCheck={false} value={paste} onChange={event => setPaste(event.target.value)} placeholder="Jane Doe, acme.com…" />}
+              </Field>
+              <Button type="submit">Continue</Button>
+            </form>
+          )}
+        </div>
+        <ErrorNote error={error} />
       </div>
     </div>
   );

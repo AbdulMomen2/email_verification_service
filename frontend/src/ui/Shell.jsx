@@ -1,7 +1,9 @@
-import { Activity, Ban, ChartNoAxesColumn, CircleCheck, LogOut, Moon, Search, Send, Settings as SettingsIcon, Sun, TableProperties } from "lucide-react";
+import { Activity, Ban, ChartNoAxesColumn, CircleCheck, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Send, Settings as SettingsIcon, Sun, TableProperties } from "lucide-react";
 import { api } from "../lib/api.js";
+import { initials } from "./marks.jsx";
+import { ListNotices } from "./listActions.jsx";
 import { ConnectionBar, HealthContext, ServiceBar } from "./connection.jsx";
-import { cx, Menu, useLoad, useToast } from "./kit.jsx";
+import { cx, IconButton, Menu, useLoad, useSetting, useToast } from "./kit.jsx";
 
 const NAV = [
   ["find", "Find", Search],
@@ -15,11 +17,10 @@ const NAV = [
 export const CAMPAIGN_NAV = [["overview", "Overview"], ["lists", "Contact lists"], ["runs", "Runs"], ["evidence", "Evidence"], ["campaigns", "Campaigns"]];
 const CAMPAIGN = new Set(CAMPAIGN_NAV.map(([key]) => key));
 
-export const initials = name => (name || "").trim().split(/\s+/).slice(0, 2).map(part => [...part][0]).join("").toUpperCase() || "?";
 
 const RAIL = "flex min-w-0 flex-1 flex-col items-center gap-1 rounded-lg py-1.5 text-[11px] font-medium transition-colors lg:w-[60px] lg:flex-none";
 
-export default function Shell({ user, features = {}, section, dark, onTheme, onLogout, children }) {
+export default function Shell({ user, features = {}, section, openId, dark, onTheme, onLogout, children }) {
   const toast = useToast();
   const { data: health, error, reload } = useLoad(() => api("/svc/probe/health"), []);
   const unhealthy = error || (health && (!health.ready || health.mode !== "live"));
@@ -27,8 +28,8 @@ export default function Shell({ user, features = {}, section, dark, onTheme, onL
   async function signOut() {
     try { await onLogout(); } catch (failure) { toast.error(`You are still signed in. ${failure.message}`); }
   }
-  const account = up => (
-    <Menu up={up} align={up ? "left" : "right"} label="Account"
+  const account = (
+    <Menu label="Account"
       items={[
         { heading: user.name, detail: user.email },
         { label: "Settings", icon: SettingsIcon, href: "#/settings" },
@@ -66,15 +67,16 @@ export default function Shell({ user, features = {}, section, dark, onTheme, onL
                 );
               })}
             </nav>
-            <div className="hidden lg:block">{account(true)}</div>
+            <div className="hidden lg:block">{account}</div>
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <div className="flex h-12 shrink-0 items-center justify-between border-b border-line px-4 lg:hidden">
-              <span className="truncate text-sm font-semibold">{user.workspace_name}</span>{account(false)}
+              <span className="truncate text-sm font-semibold">{user.workspace_name}</span>{account}
             </div>
             <main id="main" tabIndex={-1} className="min-h-0 flex-1 outline-none">{children}</main>
           </div>
           <div id="side" className="contents" />
+          <ListNotices section={section} openId={openId} />
         </div>
       </div>
     </HealthContext.Provider>
@@ -98,12 +100,21 @@ export function ScrollPage({ section, children }) {
   );
 }
 
-// Input on the left, results on the right; stacked on small screens.
-export function SplitPage({ panel, panelLabel, children }) {
+// Input on the left, results on the right; stacked on small screens. The left side can be
+// hidden on wide screens, and stays hidden until it is opened again.
+export function SplitPage({ title, action, panel, children }) {
+  const [hidden, setHidden] = useSetting("panel-hidden", false);
   return (
     <div className="flex h-full flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
-      <section aria-label={panelLabel} className="shrink-0 border-b border-line bg-panel lg:w-[300px] lg:overflow-y-auto lg:border-b-0 lg:border-r">{panel}</section>
-      <div className="flex min-h-[28rem] min-w-0 flex-1 flex-col lg:min-h-0">{children}</div>
+      {hidden && <div className="hidden shrink-0 border-r border-line bg-panel p-2 pt-4 lg:block"><IconButton label={`Show ${title.toLowerCase()}`} icon={PanelLeftOpen} onClick={() => setHidden(false)} /></div>}
+      <section aria-label={title} className={cx("flex shrink-0 flex-col border-b border-line bg-panel lg:w-[300px] lg:border-b-0 lg:border-r", hidden && "lg:hidden")}>
+        <div className="flex h-16 shrink-0 items-center justify-between gap-1 pl-4 pr-2">
+          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">{title}</h1>{action}
+          <span className="hidden lg:contents"><IconButton label="Hide this panel" icon={PanelLeftClose} onClick={() => setHidden(true)} /></span>
+        </div>
+        {panel}
+      </section>
+      <div className="relative flex min-h-[36rem] min-w-0 flex-1 flex-col lg:min-h-0">{children}</div>
     </div>
   );
 }

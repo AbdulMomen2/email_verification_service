@@ -5,15 +5,27 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from oikko_email.ingest import Mapping, Table
+from oikko_email.saas.result_filter import NO_FILTER, ResultFilter, order_by, status_now
 from oikko_email.saas.suppression_store import SuppressionStore, mask_suppressed
-from oikko_email.saas.verification_store import contains
 
 IMPORT_RETENTION = timedelta(days=7)
 LEASE = timedelta(minutes=2)
-ROW_ORDER = {
+_ROW = {
+    "status": status_now(
+        "r.status", "lower(coalesce(r.result->>'normalized', r.result->>'email'))", "j.tenant"
+    ),
+    "provider": "coalesce(r.result->>'provider_class',"
+    " r.result->'verification'->>'provider_class', 'none')",
+    "gateway": "coalesce(r.result->>'gateway_type',"
+    " r.result->'verification'->>'gateway_type', 'none')",
+    "checked": "r.updated_at",
+    "text": "concat_ws(' ', r.result->>'input', r.result->>'email', r.result->>'normalized')",
+}
+_ROW_ORDER = {
+    **{key: _ROW[key] for key in ("status", "provider", "checked")},
     "row": "r.row_no",
-    "status": "r.status, r.row_no",
-    "confidence": "(r.result->>'confidence')::numeric DESC NULLS LAST, r.row_no",
+    "confidence": "(r.result->>'confidence')::numeric",
+    "email": "lower(nullif(coalesce(r.result->>'normalized', r.result->>'email'), ''))",
 }
 STAGES = ("queued", "parsing", "processing", "retrying", "exporting", "completed")
 
@@ -213,19 +225,19 @@ class ListStore:
         tenant: str,
         job_id: UUID,
         *,
-        status: str | None = None,
-        text: str = "",
+        filters: ResultFilter = NO_FILTER,
         row_numbers: list[int] | None = None,
         sort: str = "row",
         offset: int = 0,
         limit: int = 100,
     ) -> list[dict]:
-        where, params = self._where(tenant, job_id, status, text, row_numbers)
+        where, params = self._where(tenant, job_id, filters, row_numbers)
+        order, values = order_by(sort, _ROW_ORDER, "r.result->'input'")
         query = (
             f"SELECT r.row_no, r.source_row, r.status, r.result, r.retry_at {where}"
-            f" ORDER BY {ROW_ORDER[sort]} OFFSET %s LIMIT %s"
+            f" ORDER BY {order}, r.row_no OFFSET %s LIMIT %s"
         )
-        params += [offset, limit]
+        params += [*values, offset, limit]
         with self.store.connect() as connection:
             found = [dict(row) for row in connection.execute(query, params).fetchall()]
         for row in found:
@@ -233,31 +245,28 @@ class ListStore:
         # R9: an address suppressed after the check is never shown or exported.
         return mask_suppressed(SuppressionStore(self.store, tenant), found)
 
-    def count_rows(self, tenant: str, job_id: UUID, *, status: str | None, text: str) -> int:
-        where, params = self._where(tenant, job_id, status, text, None)
+    def count_rows(self, tenant: str, job_id: UUID, filters: ResultFilter) -> int:
+        where, params = self._where(tenant, job_id, filters, None)
         with self.store.connect() as connection:
             return connection.execute(f"SELECT count(*) AS n {where}", params).fetchone()["n"]
 
+    def facets(self, tenant: str, job_id: UUID, filters: ResultFilter) -> dict:
+        where, params = self._where(tenant, job_id, NO_FILTER, None)
+        with self.store.connect() as connection:
+            return filters.facets(connection, where, params, _ROW)
+
     @staticmethod
-    def _where(tenant, job_id, status, text, row_numbers) -> tuple[str, list]:
+    def _where(tenant, job_id, filters, row_numbers) -> tuple[str, list]:
         where = (
             "FROM list_job_rows r JOIN list_jobs j ON j.id = r.job_id"
             " WHERE j.tenant = %s AND r.job_id = %s"
         )
         params: list = [tenant, job_id]
-        if status:
-            where += " AND r.status = ANY(%s)"
-            params.append(status.split(","))
-        if text.strip():
-            where += (
-                " AND concat_ws(' ', r.result->>'input', r.result->>'email',"
-                " r.result->>'normalized') ILIKE %s"
-            )
-            params.append(contains(text))
         if row_numbers is not None:
             where += " AND r.row_no = ANY(%s)"
             params.append(row_numbers)
-        return where, params
+        extra, values = filters.where(_ROW)
+        return where + extra, [*params, *values]
 
     # ----- worker side -----------------------------------------------------------
 

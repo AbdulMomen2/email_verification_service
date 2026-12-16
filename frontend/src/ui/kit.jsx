@@ -1,6 +1,6 @@
 import { Check, ChevronLeft, ChevronRight, CircleAlert, Copy, X } from "lucide-react";
 import { createPortal } from "react-dom";
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { number } from "../lib/format.js";
 
 export const cx = (...parts) => parts.filter(Boolean).join(" ");
@@ -385,7 +385,7 @@ export function ToastProvider({ children }) {
   return (
     <ToastContext.Provider value={value.current}>
       {children}
-      <div aria-live="polite" className="pointer-events-none fixed bottom-20 left-1/2 z-50 flex w-[min(24rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2 lg:bottom-4">
+      <div aria-live="polite" className="pointer-events-none fixed bottom-28 left-1/2 z-50 flex w-[min(24rem,calc(100%-2rem))] -translate-x-1/2 flex-col gap-2 lg:bottom-28">
         {toasts.map(toast => (
           <div key={toast.id} role={toast.tone === "error" ? "alert" : "status"}
             className="pointer-events-auto flex items-start gap-2.5 rounded-xl border border-line bg-canvas py-2.5 pl-3.5 pr-2 text-sm text-ink shadow-lg dark:bg-raised">
@@ -433,58 +433,107 @@ export function useLoad(loader, deps, { poll } = {}) {
 
 // ----- menus, drawers and filters ---------------------------------------------
 
-export function Menu({ label, icon: Icon, iconOnly, variant = "secondary", size = "sm", items, align = "right", up, busy, children }) {
+// A panel anchored to its button. It is drawn at the end of the page in a fixed position,
+// so scrolling lists and tables never cut it off.
+export function Popover({ trigger, label, role = "dialog", className, children }) {
   const [open, setOpen] = useState(false);
-  const root = useRef(null);
-  const list = useRef(null);
-  const trigger = useRef(null);
+  const [place, setPlace] = useState(null);
+  const anchor = useRef(null);
+  const panel = useRef(null);
+  const close = useCallback((refocus = false) => {
+    setOpen(false);
+    setPlace(null);
+    if (refocus) anchor.current?.querySelector("button")?.focus();
+  }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const button = anchor.current.firstElementChild.getBoundingClientRect();
+    const { width, height } = panel.current.getBoundingClientRect();
+    const below = window.innerHeight - button.bottom - 12;
+    const up = height > below && button.top > below;
+    setPlace({
+      left: Math.max(8, Math.min(button.right - width, window.innerWidth - width - 8)),
+      maxHeight: (up ? button.top : below) - 6,
+      ...(up ? { bottom: window.innerHeight - button.top + 6 } : { top: button.bottom + 6 }),
+    });
+  }, [open]);
+  const placed = Boolean(place);
+  useEffect(() => {
+    if (placed) panel.current.querySelector("[role=menuitem]:not(:disabled), input, button")?.focus({ preventScroll: true });
+  }, [placed]);
   useEffect(() => {
     if (!open) return undefined;
-    list.current?.querySelector("[role=menuitem]:not(:disabled)")?.focus();
-    const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
+    const outside = event => { if (!panel.current?.contains(event.target) && !anchor.current?.contains(event.target)) close(); };
+    const moved = event => { if (!panel.current?.contains(event.target)) close(); };
     document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
-  }, [open]);
+    window.addEventListener("scroll", moved, true);
+    const resized = () => close();
+    window.addEventListener("resize", resized);
+    return () => {
+      document.removeEventListener("pointerdown", outside);
+      window.removeEventListener("scroll", moved, true);
+      window.removeEventListener("resize", resized);
+    };
+  }, [open, close]);
   function keys(event) {
-    if (!open) return;
     if (event.key === "Escape") {
       event.stopPropagation();
-      setOpen(false);
-      trigger.current?.querySelector("button")?.focus();
+      event.nativeEvent.stopImmediatePropagation();
+      close(true);
     }
+    if (role === "menu" && event.key === "Tab") close();
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const options = [...panel.current.querySelectorAll("[role=menuitem]:not(:disabled), input[type=checkbox], input[type=radio]")];
+      if (!options.length || document.activeElement.type === "radio") return;
       event.preventDefault();
-      const options = [...list.current.querySelectorAll("[role=menuitem]:not(:disabled)")];
-      const index = options.indexOf(document.activeElement);
-      options.at((index + (event.key === "ArrowDown" ? 1 : -1)) % options.length)?.focus();
+      options.at((options.indexOf(document.activeElement) + (event.key === "ArrowDown" ? 1 : -1)) % options.length)?.focus();
     }
   }
-  const state = { "aria-haspopup": "menu", "aria-expanded": open, onClick: () => setOpen(value => !value) };
   return (
-    <div ref={root} className="relative shrink-0" onKeyDown={keys}>
-      <span ref={trigger} className="contents">
-        {children ? children(state) : iconOnly ? <IconButton label={label} icon={Icon} {...state} /> : <Button variant={variant} size={size} icon={Icon} busy={busy} {...state}>{label}</Button>}
-      </span>
-      {open && (
-        <div ref={list} role="menu" className={cx("absolute z-40 min-w-52 rounded-xl border border-line bg-canvas p-1 shadow-xl dark:bg-raised",
-          align === "right" ? "right-0" : "left-0", up ? "bottom-full mb-1.5" : "top-full mt-1.5")}>
-          {items.filter(Boolean).map(item => item.heading ? (
-            <div key={item.heading} className="px-2.5 py-2 text-xs text-muted">{item.heading}{item.detail && <p className="truncate">{item.detail}</p>}</div>
-          ) : item.href ? (
-            <a key={item.label} role="menuitem" href={item.href} onClick={() => setOpen(false)} className={MENU_ITEM}>{item.icon && <item.icon className="size-4 text-muted" aria-hidden="true" />}{item.label}</a>
-          ) : (
-            <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { setOpen(false); item.onSelect(); }}
-              className={cx(MENU_ITEM, item.danger && "text-rose-600 dark:text-rose-400")}>
-              {item.icon && <item.icon className="size-4 opacity-70" aria-hidden="true" />}<span className="flex-1">{item.label}</span>
-              {item.count !== undefined && <span className="text-xs tabular-nums text-muted">{number(item.count)}</span>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+    <>
+      <span ref={anchor} className="contents">{trigger({ "aria-haspopup": role, "aria-expanded": open, onClick: event => { event.stopPropagation(); event.preventDefault(); if (open) close(); else setOpen(true); } })}</span>
+      {open && createPortal(
+        <div ref={panel} role={role} aria-label={label} onKeyDown={keys} onClick={event => event.stopPropagation()} style={{ ...place, visibility: place ? "visible" : "hidden" }}
+          className={cx("fixed z-50 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-1 shadow-xl dark:bg-raised", className)}>
+          {typeof children === "function" ? children(close) : children}
+        </div>, document.body)}
+    </>
+  );
+}
+
+export function Menu({ label, icon, iconOnly, variant = "secondary", size = "sm", items, busy, className, children }) {
+  return (
+    <Popover role="menu" label={label} className="min-w-52" trigger={state => (children ? children(state)
+      : iconOnly ? <IconButton label={label} icon={icon} className={className} {...state} />
+        : <Button variant={variant} size={size} icon={icon} busy={busy} className={className} {...state}>{label}</Button>)}>
+      {close => items.filter(Boolean).map(item => item.heading ? (
+        <div key={item.heading} className="px-2.5 py-2 text-xs text-muted">{item.heading}{item.detail && <p className="truncate">{item.detail}</p>}</div>
+      ) : item.href ? (
+        <a key={item.label} role="menuitem" href={item.href} onClick={() => close()} className={MENU_ITEM}>{item.icon && <item.icon className="size-4 text-muted" aria-hidden="true" />}{item.label}</a>
+      ) : (
+        <button key={item.label} type="button" role="menuitem" disabled={item.disabled} onClick={() => { close(true); item.onSelect(); }}
+          className={cx(MENU_ITEM, item.danger && "text-rose-600 dark:text-rose-400")}>
+          {item.icon && <item.icon className="size-4 opacity-70" aria-hidden="true" />}<span className="flex-1">{item.label}</span>
+          {item.count !== undefined && <span className="text-xs tabular-nums text-muted">{number(item.count)}</span>}
+        </button>
+      ))}
+    </Popover>
   );
 }
 const MENU_ITEM = "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] hover:bg-raised disabled:opacity-50 dark:hover:bg-slate-700";
+
+export function readSetting(key, fallback) {
+  try { return JSON.parse(localStorage.getItem(`oikko.${key}`)) ?? fallback; } catch { return fallback; }
+}
+// A view preference kept in this browser.
+export function useSetting(key, fallback) {
+  const [value, setValue] = useState(() => readSetting(key, fallback));
+  const save = useCallback(next => {
+    setValue(next);
+    try { localStorage.setItem(`oikko.${key}`, JSON.stringify(next)); } catch { /* storage is blocked */ }
+  }, [key]);
+  return [value, save];
+}
 
 // Details beside the table (the shell's #side slot), so the list stays usable while it is
 // open. On smaller screens it covers the page.

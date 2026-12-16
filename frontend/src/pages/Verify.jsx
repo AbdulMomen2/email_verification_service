@@ -28,7 +28,7 @@ export default function Verify({ route }) {
     setRunning(list => [...list, label]);
     try {
       const body = await api("/svc/verify", { method: "POST", body: { ...(targets.length === 1 ? { email: targets[0] } : { emails: targets }), ...options } });
-      setQuery({ status: "", q: "", page: "", open: body.result ? body.result.request_id : "" });
+      setQuery({ status: "", provider: "", gateway: "", days: "", q: "", sort: "", page: "", open: body.result ? body.result.request_id : "" });
       if (body.results) toast.success(`${number(body.results.length)} emails checked, ${number(body.results.filter(result => result.status === "valid").length)} valid`);
       return true;
     } finally {
@@ -65,12 +65,8 @@ export default function Verify({ route }) {
   ].filter(Boolean).join(", ");
 
   return (
-    <SplitPage panelLabel="Verify emails" panel={(
-      <form onSubmit={submit} noValidate className="space-y-4 p-4">
-        <div className="flex h-8 items-center justify-between gap-2">
-          <h1 className="text-base font-semibold">Verify emails</h1>
-          <LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>
-        </div>
+    <SplitPage title="Verify emails" action={<LinkButton size="sm" variant="ghost" icon={Upload} href="#/jobs/new">Upload list</LinkButton>} panel={(
+      <form onSubmit={submit} noValidate className="space-y-4 overflow-y-auto px-4 pb-4">
         <Field label="Email addresses" hint={text.trim() ? summary : "One per line, or separated by commas"} error={problem}>
           {id => <Textarea id={id} ref={input} name="emails" rows={7} autoComplete="off" spellCheck={false} aria-invalid={Boolean(problem)} value={text}
             onChange={event => { setText(event.target.value); setProblem(""); }}

@@ -1,15 +1,16 @@
 import { Ban, MailX, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { api } from "../lib/api.js";
-import { date } from "../lib/format.js";
-import { providerLabel, statusMeta, subStatus } from "../lib/verdict.js";
+import { date, number } from "../lib/format.js";
+import { statusMeta, subStatus } from "../lib/verdict.js";
 import { CandidateTable, Facts, resultFacts, Section, StatusBadge, StepList } from "./evidence.jsx";
-import { Button, Confirm, CopyButton, Menu, Spinner, useToast } from "./kit.jsx";
+import { Button, Confirm, CopyButton, cx, ErrorNote, Menu, Spinner, useLoad, useToast } from "./kit.jsx";
 
 export const resultEmail = result => (result.mode === "find" ? result.email : result.normalized || result.email);
 
 // Everything known about one result. Used by Find, Verify and list rows.
-export function ResultBody({ result, pending, nextCheck, failed, heading, onSuggestion }) {
+export function ResultBody({ result, pending, nextCheck, failed, heading, onSuggestion, children }) {
+  const [tab, setTab] = useState("details");
   const email = resultEmail(result);
   const meta = statusMeta(result.status);
   return (
@@ -32,43 +33,48 @@ export function ResultBody({ result, pending, nextCheck, failed, heading, onSugg
           </p>
         )}
       </div>
-      <Section title="Details"><Facts items={resultFacts(result, pending && nextCheck)} /></Section>
-      {result.candidates?.length > 0 && <Section title="Addresses tried"><CandidateTable candidates={result.candidates} /></Section>}
-      {result.steps?.length > 0 && <Section title="Checks"><StepList steps={result.steps} /></Section>}
-      {email && <History email={email} key={`${email}-${result.verified_at}`} />}
+      <div role="tablist" aria-label="Result" className="mb-1 inline-flex rounded-lg bg-raised p-0.5">
+        {[["details", "Details"], ["activity", "Activity"]].map(([key, label]) => (
+          <button key={key} type="button" role="tab" aria-selected={tab === key} onClick={() => setTab(key)} className={cx("h-7 rounded-md px-3 text-[13px] font-medium", tab === key ? "bg-canvas text-ink" : "text-muted hover:text-ink")}>{label}</button>
+        ))}
+      </div>
+      {tab === "details" ? (
+        <div role="tabpanel">
+          <div className="py-4"><Facts items={resultFacts(result, pending && nextCheck)} /></div>
+          {result.candidates?.length > 0 && <Section title="Addresses tried"><CandidateTable candidates={result.candidates} /></Section>}
+          {result.steps?.length > 0 && <Section title="Checks"><StepList steps={result.steps} /></Section>}
+          {children}
+        </div>
+      ) : <div role="tabpanel" className="py-3">{email?.includes("@") ? <History email={email} key={`${email}-${result.verified_at}`} /> : <p className="text-[13px] text-muted">There is no address to show activity for.</p>}</div>}
     </>
   );
 }
 
+// Every time a mail server was asked about this address, newest first.
 function History({ email }) {
-  const [state, setState] = useState({ open: false });
-  useEffect(() => {
-    if (!state.open || state.attempts || state.error) return undefined;
-    let active = true;
-    api("/svc/verify/history", { method: "POST", body: { email, limit: 20 } }).then(
-      body => active && setState({ open: true, attempts: body.attempts }),
-      error => active && setState({ open: true, error }),
-    );
-    return () => { active = false; };
-  }, [state, email]);
+  const { data, error, reload } = useLoad(() => api("/svc/verify/history", { method: "POST", body: { email, limit: 50 } }), [email]);
+  if (error) return <ErrorNote error={error} onRetry={reload} />;
+  if (!data) return <Spinner />;
+  if (!data.attempts.length) return <p className="text-[13px] text-muted">No mail server has been asked about this address.</p>;
   return (
-    <Section title="Mail server history">
-      {!state.open && <Button size="sm" onClick={() => setState({ open: true })}>Show past checks</Button>}
-      {state.open && !state.attempts && !state.error && <Spinner />}
-      {state.error && <p className="text-[13px] text-rose-600 dark:text-rose-400">{state.error.message} <button type="button" className="underline" onClick={() => setState({ open: true })}>Try again</button></p>}
-      {state.attempts?.length === 0 && <p className="text-[13px] text-muted">No mail server has been asked about this address.</p>}
-      {state.attempts?.length > 0 && (
-        <ul className="divide-y divide-line text-[13px]">
-          {state.attempts.map((attempt, index) => (
-            <li key={index} className="py-2">
-              <div className="flex items-center justify-between gap-3"><span className="text-muted">{date(attempt.verified_at)}</span><StatusBadge status={attempt.status} /></div>
-              <p className="mt-1 break-words text-muted">{[attempt.smtp_code, attempt.reply_text, attempt.provider_class && providerLabel(attempt.provider_class)].filter(Boolean).join(" · ") || subStatus(attempt.sub_status)}</p>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Section>
+    <ul className="divide-y divide-line text-[13px]">
+      {data.attempts.map((attempt, index) => (
+        <li key={index} className="py-2.5">
+          <div className="flex items-center justify-between gap-3"><span className="text-muted">{date(attempt.verified_at)}</span><StatusBadge status={attempt.status} /></div>
+          <p className="mt-1 break-words">{[attempt.smtp_code, attempt.reply_text].filter(Boolean).join(" ") || subStatus(attempt.sub_status)}</p>
+          <p className="text-muted">{[attempt.mx_used, attempt.latency_ms !== null && `${attempt.latency_ms} ms`].filter(Boolean).join(", ")}</p>
+        </li>
+      ))}
+    </ul>
   );
+}
+
+export const blockedMessage = ({ added, already_present: already }) => [
+  [`${number(added)} blocked`, already && `${number(already)} already blocked`].filter(Boolean).join(", "), { label: "View blocked", href: "#/suppression" }];
+
+export async function copyEmails(emails, toast) {
+  try { await navigator.clipboard.writeText(emails.join("\n")); } catch { throw new Error("The browser blocked copying. Use Export instead."); }
+  toast.success(emails.length === 1 ? "Email copied" : `${number(emails.length)} emails copied`);
 }
 
 // Block or report an address. `onDone` refreshes whatever list is behind the drawer.
@@ -89,7 +95,7 @@ export function AddressActions({ email, onDone, onRecheck, busy, extra = [] }) {
     <>
       {onRecheck && <Button size="sm" icon={RefreshCw} busy={busy} onClick={onRecheck}>Check again</Button>}
       {(email || extra.length > 0) && (
-        <Menu up align="left" label="More" items={[
+        <Menu label="More" items={[
           email && { label: "Report a bounce", icon: MailX, onSelect: () => setAsking("bounce") },
           email && { label: "Block this address", icon: Ban, onSelect: () => setAsking("block") },
           ...extra,
