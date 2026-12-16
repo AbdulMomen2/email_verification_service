@@ -115,3 +115,31 @@ def test_user_override_and_errors():
         read_table(b"\n\n")
     with pytest.raises(IngestError):
         read_table(b"{}")
+
+
+def test_headerless_lead_export_with_labels_links_and_locations():
+    people = [
+        ("Ann Archer", "Owner", "Archer Cleaning Services", "archerclean.com", "Austin, Texas"),
+        ("Ben Boyle", "CEO", "Boyle & Sons", "boylesons.com", "Reno, Nevada"),
+        ("Cara Cole", "Founder & CEO", "Cole Janitorial LLC", "colejan.com", "Boise, Idaho"),
+        ("Dan Diaz", "Chief Executive Officer", "Bright Floors Inc", "brightfloors.com", "Tampa"),
+        ("Eve Ellis", "President", "Ellis Group", "ellisgroup.com", "Salem, Oregon"),
+        ("Finn Ford", "Co-Founder", "Northside Care", "northsidecare.com", "Miami, Florida"),
+    ]
+    rows = []
+    for i, (name, title, company, domain, place) in enumerate(people):
+        first, last = name.split()
+        rows.append(
+            f"2026-12-12,{i % 2},US cleaning services owners,{name},{first},{last},{title},"
+            f'{company},{domain},"{place}, United States",United States,linkedin.com/in/person{i},'
+            f"guess{i}@{domain},first,a@{domain} | b@{domain},Lead Tool export,ok"
+        )
+    table = read_table("\n".join(rows).encode(), "leads.csv")
+    assert not table.has_header and len(table.rows) == 6
+    found = {
+        name: index for name, index in detect_mapping(table).fields.items() if index is not None
+    }
+    assert found == {
+        "first_name": 4, "last_name": 5, "title": 6, "company": 7, "domain": 8,
+        "country": 10, "linkedin_url": 11, "email": 12,
+    }  # fmt: skip

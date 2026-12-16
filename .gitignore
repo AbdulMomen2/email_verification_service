@@ -18,3 +18,7 @@ build/
 
 # Reference screenshots show real contacts.
 docsa/*.png
+
+# Lead files with real people.
+docsa/*.csv
+docsa/*.xlsx

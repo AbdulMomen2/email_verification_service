@@ -301,8 +301,10 @@ class SmtpProber:
             )
         except SessionDeadline:
             error = "session deadline"
-        except smtplib.SMTPServerDisconnected:
-            error = "server disconnected"
+        except smtplib.SMTPServerDisconnected as failure:
+            # smtplib reports a read timeout as a disconnect.
+            timed_out = isinstance(failure.__context__, TimeoutError)
+            error = "timeout" if timed_out else "server disconnected"
         except TimeoutError:
             error = "timeout"
         except ConnectionRefusedError:

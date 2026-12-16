@@ -124,6 +124,10 @@ frontline_titles = [
   "sales associate", "retail associate", "factory worker", "machine operator",
   "line worker", "assembler", "laborer", "labourer", "courier", "delivery",
 ]
+# With no company size, these titles suggest a small company. Set the list to [] to turn
+# this off.
+owner_titles = ["owner", "founder", "cofounder", "co founder", "ceo", "chief executive officer"]
+owner_size_band = "1-10"
 # A title with one of these words is an office job ("Driver Manager", "Server Engineer").
 office_words = [
   "manager", "director", "head", "chief", "lead", "supervisor", "owner", "founder", "partner",

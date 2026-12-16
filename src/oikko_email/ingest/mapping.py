@@ -72,6 +72,25 @@ COMPANY_WORDS = re.compile(
     r"technologies|systems|international|enterprises|industries|agency|consulting)\b\.?",
     re.I,
 )
+PROFILE = re.compile(
+    r"^(?:https?://)?(?:[a-z]{1,3}\.)?(?:linkedin|facebook|instagram|twitter|x|youtube|tiktok)\.com/",
+    re.I,
+)
+TITLE_WORDS = re.compile(
+    r"\b(ceo|cfo|coo|cto|cmo|founder|co-?founder|owner|president|chief|officer|director|manager|"
+    r"partner|principal|vp|head|supervisor|engineer|representative|executive|administrator)\b",
+    re.I,
+)
+COUNTRY_NAMES = frozenset(
+    """united states|usa|us|united kingdom|uk|canada|australia|new zealand|ireland|germany|france|
+    spain|italy|portugal|netherlands|belgium|switzerland|austria|sweden|norway|denmark|finland|
+    poland|czechia|romania|greece|turkey|india|bangladesh|pakistan|sri lanka|singapore|malaysia|
+    indonesia|philippines|vietnam|thailand|japan|china|hong kong|taiwan|south korea|brazil|mexico|
+    argentina|colombia|chile|peru|south africa|nigeria|kenya|egypt|israel|saudi arabia|
+    united arab emirates""".replace("\n", "")
+    .replace("  ", "")
+    .split("|")
+)
 NAME_TOKEN = re.compile(r"^[^\W\d_][^\W\d_'’.-]*(?:[-'’][^\W\d_]+)*\.?$")
 
 
@@ -109,7 +128,12 @@ def _content_scores(values: list[str]) -> dict[str, float] | None:
         return bool(EMAIL_LIKE.fullmatch(value))
 
     def is_url(value: str) -> bool:
-        return bool(DOMAIN_LIKE.match(value)) and not is_email(value) and " " not in value
+        return (
+            bool(DOMAIN_LIKE.match(value))
+            and not is_email(value)
+            and " " not in value
+            and not PROFILE.match(value)
+        )
 
     def is_company(value: str) -> bool:
         return bool(COMPANY_WORDS.search(value)) and not is_email(value)
@@ -118,7 +142,9 @@ def _content_scores(values: list[str]) -> dict[str, float] | None:
         tokens = value.replace(",", " ").split()
         if not tokens or len(tokens) > 4 or any(not NAME_TOKEN.match(token) for token in tokens):
             return None
-        return tokens
+        # "Austin, Texas, United States" and "Chief Executive Officer" are not people.
+        place = value.rsplit(",", 1)[-1].strip().lower() in COUNTRY_NAMES
+        return None if place or TITLE_WORDS.search(value) else tokens
 
     def is_full_name(value: str) -> bool:
         tokens = name_tokens(value)
@@ -130,14 +156,21 @@ def _content_scores(values: list[str]) -> dict[str, float] | None:
 
     url = share(is_url)
     has_scheme = share(lambda value: value.lower().startswith(("http", "www.")))
+    has_path = share(lambda value: is_url(value) and "/" in value.split("://")[-1].rstrip("/"))
+    # One value repeated all the way down is a label ("Trade show 2026"), not people.
+    distinct = len({value.lower() for value in values}) / n
+    varied = 1.0 if n < 5 else min(1.0, distinct * 4) if distinct > 1 / n else 0.0
     return {
         "email": share(is_email),
         "website": url * (0.6 + 0.4 * has_scheme),
-        "domain": url * (1 - has_scheme),
-        "company": share(is_company),
-        "full_name": share(is_full_name),
+        "domain": url * (1 - has_scheme) * (1 - has_path),
+        "company": share(is_company) * varied,
+        "full_name": share(is_full_name) * varied,
         "first_name": share(is_single_name),
         "last_name": share(is_single_name),
+        "title": share(lambda value: bool(TITLE_WORDS.search(value)) and len(value) <= 80),
+        "country": share(lambda value: value.lower() in COUNTRY_NAMES),
+        "linkedin_url": share(lambda value: "linkedin.com/" in value.lower()),
     }
 
 
@@ -213,6 +246,8 @@ def detect_mapping(table: Table) -> Mapping:
                 score = 0.8 * header_score
             elif name in EXTRA_FIELDS:
                 score = 0.8 * header_score
+                if not table.has_header:
+                    score = 0.45 * content.get(name, 0.0)
             else:
                 score = 0.55 * header_score + 0.45 * content[name]
                 # Content must agree before a header-only email match is trusted.
@@ -229,12 +264,46 @@ def detect_mapping(table: Table) -> Mapping:
         mapping.fields[name] = index
         mapping.confidence[name] = min(score / 0.9, 1.0)
         used.add(index)
+    if not table.has_header:
+        _infer_from_neighbours(mapping, sample, len(table.columns), used)
     # "Name" next to "Company" usually means the person, never both first and full name.
     if mapping.fields["first_name"] is not None and mapping.fields["last_name"] is not None:
         if mapping.fields["full_name"] is not None and mapping.confidence["full_name"] < 0.8:
             mapping.fields["full_name"] = None
             mapping.confidence.pop("full_name", None)
     return mapping
+
+
+def _infer_from_neighbours(
+    mapping: Mapping, sample: list[list[str]], width: int, used: set[int]
+) -> None:
+    """Without headers, first, last and company names only make sense next to other columns."""
+    columns = {i: [row[i].strip() for row in sample] for i in range(width) if i not in used}
+
+    def choose(name: str, index: int, confidence: float) -> None:
+        mapping.fields[name] = index
+        mapping.confidence[name] = confidence
+        columns.pop(index, None)
+
+    if (full := mapping.fields["full_name"]) is not None:
+        names = [row[full].strip().lower() for row in sample]
+
+        def agreement(index: int, at_end: bool) -> float:
+            pairs = [(n, v.lower()) for n, v in zip(names, columns[index], strict=True) if v]
+            hits = sum(n != v and (n.endswith(v) if at_end else n.startswith(v)) for n, v in pairs)
+            return hits / len(names) if names else 0.0
+
+        for name, at_end in (("first_name", False), ("last_name", True)):
+            best = max(columns, key=lambda index: agreement(index, at_end), default=None)
+            if best is not None and agreement(best, at_end) >= 0.8:
+                choose(name, best, 0.8)
+    if mapping.fields["company"] is None:
+        scores = {
+            i: (_content_scores(values) or {}).get("company", 0) for i, values in columns.items()
+        }
+        best = max(scores, key=scores.get, default=None)
+        if best is not None and scores[best] >= 0.2:
+            choose("company", best, 0.5)
 
 
 @dataclass(frozen=True)

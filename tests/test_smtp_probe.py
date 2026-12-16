@@ -7,7 +7,12 @@ from oikko_email.verification.mailbox import MailboxEvidence as E
 from oikko_email.verification.mailbox import classify_rcpt
 from oikko_email.verification.pacing import CircuitOpen, Pacer, PacingSettings
 from oikko_email.verification.routing import MailRoute
-from oikko_email.verification.smtp_fixture import LOOPBACK, fixture_routes, running_fixture
+from oikko_email.verification.smtp_fixture import (
+    LOOPBACK,
+    fixture_routes,
+    fixture_verifier,
+    running_fixture,
+)
 from oikko_email.verification.smtp_probe import ProbeIdentity, SmtpProber, combine
 
 IDENTITY = ProbeIdentity("probe.oikko-probe.com", "verify@oikko-probe.com")
@@ -307,3 +312,39 @@ def test_health_report():
     blocked = check_health(None, public_ip_query=lambda: None, connect=refuse)
     assert not blocked.ready
     assert {c.name for c in blocked.checks if c.status == "fail"} == {"identity", "port_25"}
+
+
+@pytest.mark.parametrize(
+    ("domain", "expected"),
+    [
+        ("novrfy.example.org", E.CANNOT_VERIFY),
+        ("noptr.example.org", E.INFRA_ERROR),
+        ("wants-tls.example.org", E.POLICY_BLOCKED),
+        ("drops.example.org", E.TIMEOUT),
+    ],
+)
+def test_servers_that_will_not_say(domain, expected):
+    """Spec 12.2. None of these says anything about the mailbox, so the verdict is unknown."""
+    with running_fixture() as server:
+        result = prober(server.port).probe_domain(domain, fixture_routes(domain), [f"a@{domain}"])
+        assert result.evidence[f"a@{domain}"] == expected
+        verdict = fixture_verifier(server).verify_one(f"a@{domain}")
+    assert verdict.status == "unknown" and not verdict.billable
+    assert server.data_attempts == 0
+
+
+def test_a_very_slow_server_times_out_and_is_not_invalid():
+    with running_fixture(slow_s=1.5) as server:
+        slow = prober(server.port, command_timeout=0.5).probe_domain(
+            "slow.example.org", fixture_routes("slow.example.org"), ["a@slow.example.org"]
+        )
+    assert slow.evidence["a@slow.example.org"] == E.TIMEOUT and slow.tarpit
+
+
+def test_greylisted_then_accepted_on_the_next_try():
+    with running_fixture() as server:
+        verifier = fixture_verifier(server)
+        first = verifier.verify_one("later@fixture.example.org")
+        second = verifier.verify_one("later@fixture.example.org")
+    assert (first.status, first.sub_status, first.final) == ("unknown", "greylisted", False)
+    assert (second.status, second.final) == ("valid", True)

@@ -33,7 +33,17 @@ DEFAULT_REJECT = {
 }
 ACCEPT_ALL = {"catchall.example.org"}
 THROTTLE = {"busy.example.org"}
-FIXTURE_DOMAINS = frozenset({*DEFAULT_REJECT, *ACCEPT_ALL, *THROTTLE})
+# Servers that give every recipient the same unhelpful answer.
+SAME_REPLY = {
+    "novrfy.example.org": b"252 2.1.5 Cannot verify user, will attempt delivery",
+    "noptr.example.org": b"550 5.7.25 The sending IP does not have a PTR record set up",
+    "wants-tls.example.org": b"530 5.7.0 Must issue a STARTTLS command first",
+    "drops.example.org": b"",  # closes the connection without a word
+    "slow.example.org": b"250 2.1.5 OK",  # answers after `slow_s`
+}
+# First asked to come back later, then accepted.
+LATER = {"later@fixture.example.org"}
+FIXTURE_DOMAINS = frozenset({*DEFAULT_REJECT, *ACCEPT_ALL, *THROTTLE, *SAME_REPLY})
 
 
 class Handler(StreamRequestHandler):
@@ -91,6 +101,7 @@ class Handler(StreamRequestHandler):
             elif command == b"RCPT" and sender:
                 recipient = argument.split(b":", 1)[-1].strip().strip(b"<>").decode("utf-8")
                 with server.lock:
+                    asked_before = recipient in server.rcpts
                     server.rcpts.append(recipient)
                 if not recipient.isascii() and not utf8:
                     self._send(b"553 5.6.7 SMTPUTF8 required")
@@ -99,6 +110,16 @@ class Handler(StreamRequestHandler):
                 if domain in THROTTLE:
                     self._send(b"421 4.7.0 Too many connections, closing")
                     return
+                if domain in SAME_REPLY:
+                    if domain == "slow.example.org":
+                        time.sleep(server.slow_s)
+                    if not SAME_REPLY[domain]:
+                        return
+                    self._send(SAME_REPLY[domain])
+                    continue
+                if recipient in LATER:
+                    self._send(b"250 2.1.5 OK" if asked_before else b"451 4.7.1 Greylisted")
+                    continue
                 if domain in ACCEPT_ALL:
                     self._send(b"250 2.1.5 OK")
                     continue
@@ -131,6 +152,7 @@ class FixtureServer(ThreadingTCPServer):
         self.advertise_starttls = options.get("advertise_starttls", False)
         self.advertise_smtputf8 = options.get("advertise_smtputf8", True)
         self.delay_s = options.get("delay_s", 0)
+        self.slow_s = options.get("slow_s", 0)
         self.commands: list[str] = []
         self.rcpts: list[str] = []
         self.data_attempts = 0

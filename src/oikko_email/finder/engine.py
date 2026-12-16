@@ -208,7 +208,7 @@ class Finder:
             if email.endswith("@" + domain):
                 known += observe(other, email, "customer_list")
         known += observe_labels({s.address: (s.label, s.last_seen_at) for s in seen if s.label})
-        size = query.extra.get("company_size")
+        size = query.extra.get("company_size") or _size_from_title(query.extra.get("title"))
         learned = learn(
             known, priors(size, query.extra.get("industry"), query.extra.get("country"))
         )
@@ -511,6 +511,13 @@ def _frontline(title: str | None) -> bool:
     if any(f" {word} " in words for word in settings.get("finder.office_words")):
         return False
     return any(f" {job} " in words for job in settings.get("finder.frontline_titles"))
+
+
+def _size_from_title(title: str | None) -> str | None:
+    """The people who own or founded a company mostly appear in lists of small companies."""
+    words = " " + re.sub(r"[^a-z]+", " ", (title or "").lower()) + " "
+    owner = any(f" {word} " in words for word in settings.get("finder.owner_titles"))
+    return settings.get("finder.owner_size_band") if owner else None
 
 
 def _names_person(name: PersonName, label: str) -> bool:
