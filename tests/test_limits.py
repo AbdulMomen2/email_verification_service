@@ -128,3 +128,16 @@ async def test_limits_over_the_api(client, store, services):  # noqa: F811
     shown = await client.get("/api/v1/limits", headers=ALPHA)
     assert shown.json() == {"daily_leads": 30, "active_lists": 20, "leads_today": 30}
     assert UUID(job["id"])
+
+
+def test_known_living_addresses_count_in_favour_of_a_list(store, services):  # noqa: F811
+    from oikko_email.saas.limits_store import _dead
+
+    alive = {"mode": "verify", "sub_status": "smtp_accepted", "smtp_code": 250}
+    dead = {"mode": "verify", "sub_status": "mailbox_not_found", "smtp_code": 550}
+    assert _dead({**alive, "from_cache": True}) is False
+    assert _dead({**dead, "from_cache": True}) is True
+    assert _dead({"mode": "verify", "sub_status": "catch_all_low_confidence",
+                  "is_catch_all": True}) is False  # fmt: skip
+    assert _dead({"mode": "find", "replaces": {"sub_status": "mailbox_not_found"}}) is True
+    assert _dead({"mode": "verify", "sub_status": "no_mail_host"}) is None

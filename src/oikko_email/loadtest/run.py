@@ -211,7 +211,9 @@ class LoadTest:
     def _left(self) -> int:
         with self.store.connect() as connection:
             return connection.execute(
-                "SELECT count(*) AS n FROM list_jobs WHERE NOT (status = ANY(%s))", (list(OVER),)
+                "SELECT count(*) AS n FROM list_jobs WHERE NOT (status = ANY(%s))"
+                " AND pause_reason IS DISTINCT FROM 'invalid'",
+                (list(OVER),),
             ).fetchone()["n"]
 
     # ----- the run --------------------------------------------------------------------
@@ -324,6 +326,10 @@ class LoadTest:
         servers = json.loads((self.folder / "servers.json").read_text())
         wrong, unanswered, foreign, gaps = self._rows()
         credits = self._credits()
+        with self.store.connect() as connection:
+            stopped = connection.execute(
+                "SELECT count(*) AS n FROM list_jobs WHERE pause_reason IN ('invalid', 'opted_out')"
+            ).fetchone()["n"]
         singles = [json.loads(x) for x in (self.folder / "singles.jsonl").open()]
         quick = sum(1 for s in singles if s.get("final") and s["seconds"] < 8)
         share = quick / len(singles) if singles else 0
@@ -342,6 +348,7 @@ class LoadTest:
         rows = sum(count for _, count in self.jobs.values())
         checks = [
             Check("All lists finished", str(self.finished), "yes", self.finished),
+            Check("Ordinary lists stopped for quality", str(stopped), "0", stopped == 0),
             Check("Leads lost or counted twice", str(gaps), "0", gaps == 0),
             Check("Wrong answers", str(wrong), "0", wrong == 0),
             Check(

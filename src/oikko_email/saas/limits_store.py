@@ -118,12 +118,17 @@ class LimitStore:
 
 
 def _dead(result: dict) -> bool | None:
-    """Was the address in the file dead? None when no server was asked about it."""
+    """Is the address in the file dead? None when no mail server has said anything about it.
+
+    Saved answers count like fresh ones: leaving them out would count the dead addresses of a
+    good list but not its living ones, which are the ones we tend to know already."""
     if "replaces" in result:
         return result["replaces"].get("sub_status") in DEAD or None
-    if result.get("mode") != "verify" or result.get("from_cache") or not result.get("smtp_code"):
+    if result.get("mode") != "verify":
         return None
-    return result.get("sub_status") in DEAD
+    if result.get("is_catch_all"):
+        return False
+    return result.get("sub_status") in DEAD if result.get("smtp_code") else None
 
 
 def judge(connection, job_id, results: list[dict]) -> None:
