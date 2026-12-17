@@ -57,6 +57,7 @@ still missing. Who may create an account is `OIKKO_SIGNUP_ALLOW` in `oikko.env`.
 
 ```sh
 oikko changes                # who changed what, and when
+oikko invite jane@client.com # may create an account (an address or a whole domain)
 oikko version
 oikko probe-health           # can this server check mailboxes?
 oikko egress                 # checks used today, pauses

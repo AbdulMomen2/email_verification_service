@@ -26,6 +26,7 @@ DNSBLS = {
     "b.barracudacentral.org": "Barracuda",
     "bl.spamcop.net": "SpamCop",
 }
+LISTED_TEST = "2.0.0.127"  # 127.0.0.2, listed everywhere (RFC 5782)
 SPAMHAUS_PBL = {"127.0.0.10", "127.0.0.11"}
 
 Query = Callable[[str, str], list[str]]
@@ -209,10 +210,17 @@ def _blocklists(ip: str, query: Query) -> list[Check]:
     for zone, label in DNSBLS.items():
         try:
             answers = query(f"{reversed_ip}.{zone}", "A")
+            # "Not found" means clean only if the list answers us at all: every list has this
+            # test entry, and some ignore DNS servers they do not know.
+            silent = not answers and not query(f"{LISTED_TEST}.{zone}", "A")
         except DNSException:
             checks.append(Check(f"dnsbl:{zone}", "unknown", f"{label} lookup failed"))
             continue
-        if not answers:
+        if silent:
+            checks.append(
+                Check(f"dnsbl:{zone}", "unknown", f"{label} does not answer this server's DNS")
+            )
+        elif not answers:
             checks.append(Check(f"dnsbl:{zone}", "pass", f"Not listed on {label}"))
         elif any(answer.startswith("127.255.255.") for answer in answers):
             checks.append(

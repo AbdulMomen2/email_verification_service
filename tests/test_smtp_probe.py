@@ -308,6 +308,16 @@ def test_health_report():
     assert report.ready
     assert statuses["port_25"] == "pass" and statuses["ptr"] == "pass"
     assert statuses["dnsbl:zen.spamhaus.org"] == "warn"
+    # A list that does not even know its own test entry is not answering us: not a clean bill.
+    assert statuses["dnsbl:bl.spamcop.net"] == "unknown"
+    records["2.0.0.127.bl.spamcop.net"] = ["127.0.0.2"]
+    again = check_health(
+        IDENTITY,
+        query=lambda name, kind: records.get(name, []),
+        public_ip_query=lambda: "1.2.3.4",
+        connect=lambda host, port, timeout: "220 mx.google.com ESMTP",
+    )
+    assert {c.name: c.status for c in again.checks}["dnsbl:bl.spamcop.net"] == "pass"
 
     def refuse(host, port, timeout):
         raise TimeoutError
