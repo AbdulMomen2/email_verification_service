@@ -11,8 +11,6 @@ build/
 .env.*
 !.env.example
 /local-data/
-/deploy/secrets/
-/deploy/backups/
 /oikko_us_logistics_prospects - All Prospects.csv
 /Files/
 

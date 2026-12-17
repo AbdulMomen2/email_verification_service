@@ -1,9 +1,0 @@
-{$OIKKO_HOST} {
-	encode zstd gzip
-	request_body {
-		max_size 64MB
-	}
-	reverse_proxy web:8000 {
-		flush_interval -1
-	}
-}

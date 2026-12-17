@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# `oikko <command>`: the operator's tool on the server, with the service's user and settings.
+# What it was asked to do is written to the change log (not the output).
+set -euo pipefail
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+case ${1:-} in
+  version) cat /opt/oikko/current/VERSION; exit ;;
+  changes) tail -n "${2:-30}" /var/log/oikko/changes.log; exit ;;
+  rollback)
+    target=/opt/oikko/releases/${2:?usage: oikko rollback <version>; versions: $(ls /opt/oikko/releases | xargs)}
+    [ -x "$target/.venv/bin/oikko-email" ] || { echo "No such version" >&2; exit 1; }
+    ln -sfn "$target" /opt/oikko/current
+    for unit in oikko-web oikko-worker; do systemctl is-enabled --quiet $unit 2>/dev/null && systemctl restart $unit; done
+    echo "$(date -Is) by=${SUDO_USER:-root} rollback to $2" | tee -a /var/log/oikko/changes.log; exit ;;
+esac
+echo "$(date -Is) by=${SUDO_USER:-root} ran: oikko ${1:-}" >> /var/log/oikko/changes.log
+cd /var/lib/oikko
+set -a; . /etc/oikko/oikko.env; set +a
+exec setpriv --reuid oikko --regid oikko --init-groups /opt/oikko/current/.venv/bin/oikko-email "$@"

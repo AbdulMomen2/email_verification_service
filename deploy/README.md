@@ -1,72 +1,55 @@
-# Oikko on a server
+# Oikko on the server
 
-One server with Docker and the Compose plugin. It runs the database, the web app, the list
-workers, HTTPS (Caddy) and a nightly backup.
+The server also runs other sites. Oikko keeps to itself: everything it owns is in this table,
+and nothing else was changed.
 
-## Before installing
+| What | Where |
+| --- | --- |
+| Code, one folder per version (git commit) | `/opt/oikko/releases/<version>`, in use: `/opt/oikko/current` |
+| Settings | `/etc/oikko/oikko.env`, `/etc/oikko/oikko.toml` |
+| Tables | schema `oikko` in the PostgreSQL database `oikkoai`, role `oikko` (local only, no password) |
+| Working files | `/var/lib/oikko` |
+| Backups, every night, 14 days | `/var/backups/oikko` |
+| Change log | `/var/log/oikko/changes.log`; the state before: `before-install.txt` |
+| Units | `oikko-*` in `/etc/systemd/system` |
+| Operator's tool | `/usr/local/bin/oikko` |
 
-1. Look at what already runs there: `docker ps`, `ss -ltnp`, `df -h`, `free -h`.
-2. Outbound port 25: `nc -vz gmail-smtp-in.l.google.com 25`
-3. The server's IP must not be on a blocklist: <https://check.spamhaus.org>
+## Changing things
 
-## DNS
+All changes start in the project's git repository; nothing is edited on the server except the
+two settings files.
 
-With `app.example.com` for the app, `check.example.net` as the check domain and `SERVER_IP`:
+```sh
+deploy/deploy.sh ubuntu@144.217.26.250    # from the project: installs the last commit
+oikko version                             # on the server: what is running
+oikko changes                             # who changed what, and when
+oikko rollback <version>                  # back to an earlier one (the last five are kept)
+```
+
+A deployment backs up the tables, migrates them (migrations only add) and then switches over.
+
+## Looking after it
+
+```sh
+oikko probe-health                        # can this server check mailboxes?
+oikko egress                              # checks used today, pauses
+oikko report                              # bounces, unknown answers, checks per credit
+oikko credits add client@example.com 5000
+systemctl list-timers oikko-backup.timer
+journalctl -u 'oikko-*' --since today
+```
+
+Restore: `sudo -u oikko pg_restore -h /var/run/postgresql -d oikkoai --clean --if-exists -n oikko FILE`
+
+Remove: `sudo /opt/oikko/uninstall.sh` (add `--with-data` to drop the tables and backups too).
+
+## Live mailbox checks
+
+They stay off until these exist and `OIKKO_PROBE_HELO` and `OIKKO_PROBE_MAIL_FROM` are set:
 
 | Where | Record | Value |
 | --- | --- | --- |
-| Your DNS | `A app.example.com` | `SERVER_IP` |
-| Your DNS | `A probe.check.example.net` | `SERVER_IP` |
-| Your DNS | `MX check.example.net` | `10 probe.check.example.net` |
-| Your DNS | `TXT check.example.net` | `v=spf1 a:probe.check.example.net -all` |
-| OVH panel, reverse DNS of the IP | | `probe.check.example.net` |
-
-## Install
-
-```sh
-cd deploy
-cp .env.example .env && chmod 600 .env        # then fill it in
-mkdir -p secrets backups && chmod 700 secrets backups
-openssl rand -hex 32 > secrets/db_password
-printf 'db:5432:oikko:oikko:%s\n' "$(cat secrets/db_password)" > secrets/pgpass
-chmod 600 secrets/* && sudo chown 10001 secrets/pgpass   # the app runs as user 10001
-docker compose build
-docker compose run --rm web /app/.venv/bin/python -m oikko_email.jobs.worker --migrate
-docker compose up -d
-docker compose ps
-```
-
-Set `OIKKO_PROBE_HELO=probe.check.example.net` and
-`OIKKO_PROBE_MAIL_FROM=verify@check.example.net` only when the DNS records above answer, then
-`docker compose up -d` and `docker compose exec worker /app/.venv/bin/oikko-email probe-health`.
-
-## Daily use
-
-```sh
-alias oikko='docker compose exec worker /app/.venv/bin/oikko-email'
-oikko credits add client@example.com 5000 --note "December"
-oikko limits show client@example.com
-oikko egress            # checks used today, pauses
-oikko report            # bounces, unknown answers, checks per earned credit
-docker compose logs -f worker
-```
-
-Update: `git pull`, `docker compose build`, the migrate line above, `docker compose up -d`.
-Lists that are running go on afterwards.
-
-## Restore a backup
-
-Backups are in `deploy/backups`; copy them to another machine too.
-
-```sh
-docker compose stop web worker
-docker compose exec -T db dropdb -U oikko --force oikko
-docker compose exec -T db createdb -U oikko oikko
-docker compose exec -T db pg_restore -U oikko -d oikko < backups/oikko-2026-12-17.dump
-docker compose up -d
-```
-
-## Other services on this server
-
-If ports 80 and 443 are taken by another web server, leave it alone: set `HTTP_PORT` and
-`HTTPS_PORT` in `.env` to free ports and let that server pass `OIKKO_HOST` on to them.
+| DNS | `A probe.oikkoaigrowth.com` | `144.217.26.250` |
+| DNS | `MX check.oikkoaigrowth.com` | `10 probe.oikkoaigrowth.com` |
+| DNS | `TXT check.oikkoaigrowth.com` | `v=spf1 ip4:144.217.26.250 -all` |
+| OVH panel | reverse DNS of `144.217.26.250` | `probe.oikkoaigrowth.com` |
