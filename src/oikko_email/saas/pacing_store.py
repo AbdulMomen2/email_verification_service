@@ -8,7 +8,9 @@ receivers refuse us. A company stays with the address that first contacted it, a
 is never retried from another one: that would be evasion (spec INFRA-6).
 """
 
+import logging
 import random
+import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,6 +22,7 @@ from oikko_email import settings
 from oikko_email.verification.pacing import CircuitOpen, Deferred, PacingSettings
 from oikko_email.verification.smtp_probe import ProbeIdentity
 
+logger = logging.getLogger(__name__)
 MIGRATION = """
 CREATE TABLE IF NOT EXISTS egress (
     id text PRIMARY KEY,
@@ -56,9 +59,15 @@ CREATE TABLE IF NOT EXISTS pacing_sessions (
 );
 """
 LOCK = 7_240_611  # advisory lock for every pacing decision
-SESSION_LEASE = timedelta(minutes=10)  # longer than any session; frees the slot of a dead worker
+# Renewed while the worker lives; the places of a killed one are free again after this.
+SESSION_LEASE = timedelta(seconds=settings.get("pacing.session_lease_s", 40))
+RENEW_S = SESSION_LEASE.total_seconds() / 4
 PATIENCE_S = 60  # the longest a caller without `max_wait` is kept waiting
 REFUSAL_MEMORY = timedelta(days=30)
+
+
+class Full(Exception):
+    """Every place at this address, provider or company is taken right now."""
 
 
 def _egress(key: str, default):
@@ -99,6 +108,9 @@ class PostgresPacer:
         self.settings = pacing or PacingSettings()
         self.addresses = {address.id: address for address in addresses}
         self._sleep = sleeper
+        self._mine: set[str] = set()
+        self._lock = threading.Lock()
+        self._renewing = False
         with store.connect() as connection, connection.cursor() as cursor:
             cursor.executemany(
                 "INSERT INTO egress (id, daily_cap) VALUES (%s, %s) ON CONFLICT DO NOTHING",
@@ -132,17 +144,54 @@ class PostgresPacer:
             try:
                 name, wait = self._grant(session, domain, provider, max_wait, checks)
                 break
+            except Full:
+                # Places free up all the time, so look again soon while there is time left.
+                if monotonic() > deadline:
+                    raise Deferred(1 + random.random()) from None
+                self._sleep(0.1 + random.random() * 0.2)
             except Deferred as later:
                 if monotonic() + later.seconds > deadline:
                     raise
                 self._sleep(later.seconds)
+        self._hold(session)
         try:
             if wait > 0:
                 self._sleep(wait)
             yield self.addresses[name]
         finally:
-            with self.store.connect() as connection:
-                connection.execute("DELETE FROM pacing_sessions WHERE id = %s", (session,))
+            with self._lock:
+                self._mine.discard(session)
+            try:
+                with self.store.connect() as connection:
+                    connection.execute("DELETE FROM pacing_sessions WHERE id = %s", (session,))
+            except Exception:  # the place runs out by itself; the result must not be lost
+                logger.exception("pacing_release_failed")
+
+    def _hold(self, session: str) -> None:
+        with self._lock:
+            self._mine.add(session)
+            if self._renewing:
+                return
+            self._renewing = True
+        threading.Thread(target=self._renew, name="pacing-renew", daemon=True).start()
+
+    def _renew(self) -> None:
+        """Keep the places of this process; those of a killed one run out within seconds."""
+        while True:
+            sleep(RENEW_S)
+            with self._lock:
+                if not self._mine:
+                    self._renewing = False
+                    return
+                mine = list(self._mine)
+            try:
+                with self.store.connect() as connection:
+                    connection.execute(
+                        "UPDATE pacing_sessions SET expires_at = now() + %s WHERE id = ANY(%s)",
+                        (SESSION_LEASE, mine),
+                    )
+            except Exception:
+                logger.exception("pacing_renew_failed")
 
     def _grant(self, session, domain, provider, max_wait, checks) -> tuple[str, float]:
         queued = max_wait is not None
@@ -172,12 +221,14 @@ class PostgresPacer:
             at_provider = self.settings.provider_sessions
             if queued:
                 sessions, at_provider = max(1, sessions - 1), max(1, at_provider - 1)
+            if queued and running["domain"]:
+                raise Deferred(1 + random.random())  # other companies can go on meanwhile
             if (
                 running["address"] >= sessions
                 or running["provider"] >= at_provider
                 or running["domain"] >= 1
             ):
-                raise Deferred(1 + random.random())
+                raise Full
 
             start = max(now, (keys[domain] or {}).get("next_start") or now)
             wait = (start - now).total_seconds()

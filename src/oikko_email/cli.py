@@ -115,6 +115,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         "report", help="Bounces, unknown answers, refusals and checks per earned credit."
     )
     learned.add_argument("--days", type=int, default=30)
+    load = commands.add_parser(
+        "load-test", help="Rehearse thousands of clients against simulated mail servers."
+    )
+    load.add_argument("folder", type=Path, help="New folder for its database, logs and report.")
+    load.add_argument("--clients", type=int, default=2000)
+    load.add_argument("--leads", type=int, default=500_000)
+    load.add_argument("--big", type=int, default=100_000, help="Size of the largest list.")
+    load.add_argument("--arrive", type=float, default=300, help="Seconds over which lists arrive.")
+    load.add_argument("--port", type=int, default=55439)
     egress = commands.add_parser("egress", help="Show or change our sending addresses.")
     egress.add_argument("action", nargs="?", choices=("show", "resume", "cap"), default="show")
     egress.add_argument("address", nargs="?", help="Host name of the address.")
@@ -203,6 +212,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _suppression(args)
         elif args.command == "credits":
             return _credits(args)
+        elif args.command == "load-test":
+            return _load_test(args)
         elif args.command == "report":
             from oikko_email.saas.learning_store import report
 
@@ -352,6 +363,18 @@ def _tenant_of(store, account: str) -> str:
             raise ValueError("No account has this email")
         tenant = row["tenant"]
     return tenant
+
+
+def _load_test(args) -> int:
+    from oikko_email.loadtest.run import LoadTest, Plan, own_database, table
+
+    args.folder.mkdir(parents=True)
+    plan = Plan(args.clients, args.leads, args.big, arrive_s=args.arrive)
+    with own_database(args.folder.resolve(), args.port) as (dsn, restart):
+        found = LoadTest(plan, dsn, args.folder.resolve(), restart).run()
+    (args.folder / "report.json").write_text(json.dumps(found, indent=1))
+    print(table(found))
+    return 0 if found["passed"] else 1
 
 
 def _egress(args) -> int:

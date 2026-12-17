@@ -66,7 +66,7 @@ class Guard:
     def stop(self, reason: str) -> None:
         self.stopped = self.stopped or reason
 
-    def probe_domain(self, domain: str, routes, addresses, *, known_catch_all=None):
+    def probe_domain(self, domain: str, routes, addresses, *, known_catch_all=None, control=None):
         asked = len(set(addresses[: self.max_rcpt])) + (known_catch_all is None)
         with self._lock:
             if self.stopped:
@@ -80,7 +80,7 @@ class Guard:
                 raise RunStopped(self.stopped)
             self.used[domain] += asked  # counted before sending: a crash cannot ask twice
         result = self.prober.probe_domain(
-            domain, routes, addresses, known_catch_all=known_catch_all
+            domain, routes, addresses, known_catch_all=known_catch_all, control=control
         )
         self._write(domain, asked, result)
         return result

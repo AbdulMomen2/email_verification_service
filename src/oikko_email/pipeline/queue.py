@@ -18,13 +18,15 @@ from uuid import uuid4
 
 from psycopg.types.json import Jsonb
 
+from oikko_email import settings
 from oikko_email.pipeline.estimate import count_rows
 from oikko_email.saas import webhook_store
 from oikko_email.saas.credit_store import available, charge, paid
 from oikko_email.saas.learning_store import note_answers
 from oikko_email.saas.limits_store import judge, pause
 
-LEASE = timedelta(minutes=5)
+# Renewed while the worker lives; another takes over when it runs out.
+LEASE = timedelta(seconds=settings.get("queue.lease_s", 120))
 PREPARE_LEASE = timedelta(minutes=2)
 MAX_ERRORS = 3
 

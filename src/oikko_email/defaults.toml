@@ -49,6 +49,7 @@ domain_cooloff_min = 60
 global_sessions = 8
 default_domain_sessions_per_min = 1
 max_wait_s = 2  # queued rows go back to the queue rather than wait longer than this
+session_lease_s = 40  # how long a killed worker keeps its place at a mail server
 breaker_threshold = 5
 breaker_cooldown_min = 30
 rate_limit_backoff_min = 15
@@ -97,6 +98,7 @@ drift_baseline = 100
 drift_jump = 0.3  # more than this above the usual share: the provider is not believed
 
 [queue]
+lease_s = 120  # how long the rows of a killed worker wait before another takes them
 rows_per_minute = 60  # assumed speed until some work has been measured
 
 [abuse]

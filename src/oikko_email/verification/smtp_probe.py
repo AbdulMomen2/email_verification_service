@@ -79,6 +79,7 @@ class DomainProbe:
     smtputf8: bool = False
     catch_all: bool | None = None
     control: RcptReply | None = None
+    control_address: str | None = None
     replies: dict[str, RcptReply] = field(default_factory=dict)
     evidence: dict[str, MailboxEvidence] = field(default_factory=dict)
     error: str | None = None
@@ -193,8 +194,11 @@ class SmtpProber:
         addresses: Sequence[str],
         *,
         known_catch_all: bool | None = None,
+        control: str | None = None,
     ) -> DomainProbe:
-        """Probe up to `max_rcpt` addresses of one domain, trying MX hosts in preference order."""
+        """Probe up to `max_rcpt` addresses of one domain, trying MX hosts in preference order.
+
+        `control` is the random address of an earlier session that was told to come back."""
         started = monotonic()
         batch = list(dict.fromkeys(addresses))[: self.max_rcpt]
         attempts: list[str] = []
@@ -204,7 +208,7 @@ class SmtpProber:
                 if not self.allow_private and not is_public_destination(ip):
                     attempts.append(f"{route.exchange}: skipped non-public address")
                     continue
-                result = self._session(domain, route.exchange, ip, batch, known_catch_all)
+                result = self._session(domain, route.exchange, ip, batch, known_catch_all, control)
                 attempts.append(f"{route.exchange} [{ip}]: {result.error or 'completed'}")
                 last = result
                 # Move to the next MX only if this one could not be reached or talked to.
@@ -230,6 +234,7 @@ class SmtpProber:
         ip: str,
         batch: list[str],
         known_catch_all: bool | None,
+        control_email: str | None = None,
     ) -> DomainProbe:
         state: dict = {"domain": domain, "mx_host": host, "mx_ip": ip}
         replies: dict[str, RcptReply] = {}
@@ -313,9 +318,10 @@ class SmtpProber:
                     state, batch, fact, f"MAIL FROM {code} {_text(message)}", slowest[0]
                 )
 
-            catch_all = known_catch_all
+            catch_all, control = known_catch_all, None
             if catch_all is None:
-                control = rcpt(control_address(domain))
+                state["control_address"] = control_email or control_address(domain)
+                control = rcpt(state["control_address"])
                 state["control"] = control
                 if control.evidence == MailboxEvidence.ACCEPTED_UNCONFIRMED:
                     catch_all = True
@@ -336,6 +342,10 @@ class SmtpProber:
                 reply = rcpt(address)
                 replies[address] = reply
                 evidence[address] = combine(reply.evidence, catch_all)
+                later = control is not None and control.evidence in TRANSIENT
+                if later and evidence[address] == MailboxEvidence.ACCEPTED_UNCONFIRMED:
+                    # A yes means something only once the random address has its answer too.
+                    evidence[address] = MailboxEvidence.GREYLISTED
                 if reply.code == 421:
                     rest_fact = (
                         reply.evidence

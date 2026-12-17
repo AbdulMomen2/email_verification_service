@@ -553,8 +553,14 @@ class Verifier:
                 if answered and answered():
                     return None
                 prober = self.prober.through(address) if address else self.prober
+                facts = self.cache.get_domain(domain) or {} if known_catch_all is None else {}
                 probe = prober.probe_domain(
-                    domain, routing.routes, addresses, known_catch_all=known_catch_all
+                    domain,
+                    routing.routes,
+                    addresses,
+                    known_catch_all=known_catch_all,
+                    # Greylisting servers remember who asked about whom: ask the same again.
+                    control=facts.get("control_address"),
                 )
                 self._learn(domain, routing, provider, probe)
                 self._observed(provider, probe, checks)
@@ -605,7 +611,12 @@ class Verifier:
             facts["catch_all"] = probe.catch_all
             facts["catch_all_checked_at"] = self.now().isoformat(timespec="seconds")
             changed = True
-        if any(value == MailboxEvidence.GREYLISTED for value in values):
+            facts.pop("control_address", None)
+        elif probe.control_address:
+            facts["control_address"] = probe.control_address
+            changed = True
+        greylisted = {*values, probe.control.evidence if probe.control else None}
+        if MailboxEvidence.GREYLISTED in greylisted:
             facts["greylists"] = True  # RETRY-1: expect a retry next time
             changed = True
         if probe.tarpit:
