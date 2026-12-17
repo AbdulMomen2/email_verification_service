@@ -1,0 +1,9 @@
+# Overrides of src/oikko_email/defaults.toml for this server.
+
+[credits]
+contact = ""  # your email or a link: shown behind "Add credits"
+
+# [[canaries.set]]
+# provider = "google"
+# known_valid = ["your own mailbox"]
+# known_invalid = ["an address there that does not exist"]

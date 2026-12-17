@@ -1,6 +1,7 @@
 """Session-authenticated API for the workspace application (`/api/app`)."""
 
 import csv
+import os
 import time
 from collections import defaultdict, deque
 from collections.abc import Iterable, Iterator
@@ -151,6 +152,14 @@ async def read_text(request: Request) -> str:
         raise HTTPException(400, "Upload must be a UTF-8 CSV file") from None
 
 
+def may_sign_up(email: str) -> bool:
+    """OIKKO_SIGNUP_ALLOW lists addresses and whole domains; unset lets everyone in."""
+    allowed = {item.strip().lower() for item in os.getenv("OIKKO_SIGNUP_ALLOW", "").split(",")}
+    allowed.discard("")
+    email = email.strip().lower()
+    return not allowed or bool(allowed & {email, email.rpartition("@")[2]})
+
+
 def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
     router = APIRouter(prefix="/api/app", tags=["Workspace app"])
     # The campaign add-on (campaigns, waves, releases, outcomes) is optional.
@@ -215,6 +224,8 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         if address.normalized is None:
             raise HTTPException(422, "Enter a valid email address")
         throttle(f"signup:{request.client.host if request.client else ''}")
+        if not may_sign_up(body.email):
+            raise HTTPException(403, "Accounts are by invitation. This email is not invited.")
         try:
             created = accounts.signup(body.name, body.email, body.password, body.workspace)
         except EmailTaken:
