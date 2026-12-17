@@ -4,14 +4,15 @@ import { api, download } from "../lib/api.js";
 import { ago, date, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
 import { AddCredits, useCredits } from "../ui/credits.jsx";
-import { Badge, Button, Card, cx, Empty, ErrorNote, Field, Input, PageHeader, Pagination, Select, Skeleton, Stat, Table, useLoad, useToast } from "../ui/kit.jsx";
+import { Badge, Button, Card, Confirm, CopyButton, cx, Empty, ErrorNote, Field, Input, PageHeader, Pagination, Select, Skeleton, Stat, Table, useLoad, useToast } from "../ui/kit.jsx";
 
-const SECTIONS = [["account", "Account"], ["workspace", "Workspace"], ["credits", "Credits"], ["activity", "Activity log"]];
+const SECTIONS = [["account", "Account"], ["workspace", "Workspace"], ["credits", "Credits"], ["webhook", "Webhook"], ["activity", "Activity log"]];
 const ACTIONS = {
   sign_in: "Signed in", password_changed: "Changed password", workspace_updated: "Changed workspace settings",
   list_created: "Created list", list_renamed: "Renamed list", list_stopped: "Stopped list", list_resumed: "Resumed list", list_deleted: "Deleted list", list_exported: "Exported list",
   results_exported: "Exported results", results_deleted: "Deleted results", addresses_blocked: "Blocked addresses", addresses_unblocked: "Unblocked addresses",
   blocked_exported: "Exported blocked list", bounces_reported: "Reported bounces", opt_outs_added: "Added opt-outs", health_checked: "Ran mail health checks",
+  webhook_changed: "Changed webhook", webhook_removed: "Removed webhook",
 };
 
 export default function Settings({ route, user, onUser, features }) {
@@ -30,6 +31,7 @@ export default function Settings({ route, user, onUser, features }) {
         {section === "account" && <Account user={user} onUser={onUser} />}
         {section === "workspace" && <Workspace user={user} onUser={onUser} features={features} />}
         {section === "credits" && <Credits route={route} />}
+        {section === "webhook" && <Webhook />}
         {section === "activity" && <Activity route={route} />}
         {section === "profiles" && <Profiles />}
       </div>
@@ -103,6 +105,65 @@ function Workspace({ user, onUser, features }) {
         </>
       )}
     </Form>
+  );
+}
+
+function Webhook() {
+  const toast = useToast();
+  const { data, error, reload } = useLoad(() => api("/svc/webhook"), []);
+  const [url, setUrl] = useState(null);
+  const [secret, setSecret] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState("");
+  const [asking, setAsking] = useState(false);
+  if (!data) return error ? <ErrorNote error={error} onRetry={reload} /> : <Skeleton rows={3} />;
+  const value = url ?? data.url ?? "";
+  async function act(name, action) {
+    setBusy(name);
+    try { await action(); } catch (failure) { if (name === "save") setProblem(failure.message); else toast.error(failure.message); } finally { setBusy(""); }
+  }
+  const save = event => {
+    event.preventDefault();
+    if (!value.trim()) return setProblem("Enter an https:// address");
+    return act("save", async () => { const saved = await api("/svc/webhook", { method: "PUT", body: { url: value.trim() } }); setSecret(saved.secret); setUrl(null); toast.success("Webhook saved"); reload(); });
+  };
+  const test = () => act("test", async () => {
+    const before = data.last_at;
+    await api("/svc/webhook/test", { method: "POST" });
+    for (let tries = 0; tries < 12; tries += 1) {
+      await new Promise(done => { setTimeout(done, 1000); });
+      const now = await api("/svc/webhook");
+      if (now.last_at !== before) {
+        reload();
+        if (now.last_status === "delivered") toast.success("Test event delivered"); else toast.error(`Test event failed: ${now.last_status}`);
+        return;
+      }
+    }
+    toast.info("The test event is waiting to be sent. Check back in a minute.");
+  });
+  const remove = async () => { await api("/svc/webhook", { method: "DELETE" }); setUrl(null); setSecret(""); toast.success("Webhook removed"); reload(); };
+  return (
+    <Card title="Webhook" subtitle="Sends a signed message to your system when a list finishes, pauses or fails." className="max-w-xl">
+      <form onSubmit={save} noValidate className="space-y-4">
+        <Field label="Address" error={problem} hint={data.url ? "Saving again creates a new signing secret" : "Must start with https://"}>
+          {id => <Input id={id} type="url" autoComplete="off" spellCheck={false} maxLength={2000} aria-invalid={Boolean(problem)} value={value} onChange={event => { setUrl(event.target.value); setProblem(""); }} placeholder="https://yourcompany.com/oikko…" />}
+        </Field>
+        {secret && (
+          <div className="rounded-lg border border-line px-3 py-2 text-[13px]">
+            <p className="font-medium">Signing secret</p>
+            <div className="flex items-start gap-1"><code className="min-w-0 flex-1 break-all">{secret}</code><CopyButton value={secret} label="Copy secret" /></div>
+            <p className="mt-1 text-muted">Copy it now. It is not shown again.</p>
+          </div>
+        )}
+        {data.last_at && <p className="text-[13px] text-muted">Last message: {data.last_status === "delivered" ? "delivered" : data.last_status}, {ago(data.last_at)}</p>}
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" variant="primary" busy={busy === "save"}>Save webhook</Button>
+          {data.url && <Button busy={busy === "test"} onClick={test}>Send test</Button>}
+          {data.url && <Button variant="ghost" onClick={() => setAsking(true)}>Remove</Button>}
+        </div>
+      </form>
+      <Confirm open={asking} onClose={() => setAsking(false)} onConfirm={remove} confirmLabel="Remove webhook" title="Remove the webhook?"><p>Your system is no longer told about lists. Messages that were not delivered yet are dropped.</p></Confirm>
+    </Card>
   );
 }
 

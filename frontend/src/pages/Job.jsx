@@ -1,17 +1,19 @@
 import { Ban, Copy, Download, Pencil, RotateCw, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { api, download } from "../lib/api.js";
-import { ago, date, number } from "../lib/format.js";
+import { ago, date, duration, number } from "../lib/format.js";
 import { setQuery } from "../lib/router.js";
-import { jobActive, jobPaused, MODES, pauseReason, providerLabel, STATUS_ORDER, statusMeta, subStatus } from "../lib/verdict.js";
+import { GROUPS, jobActive, jobPaused, MODES, pauseReason, providerLabel, subStatus } from "../lib/verdict.js";
 import { Confidence, Facts, Section, StatusBadge } from "../ui/evidence.jsx";
 import { OpenCell } from "../ui/grid.jsx";
 import { AddCredits, creditsChanged } from "../ui/credits.jsx";
-import { Button, Drawer, Empty, ErrorNote, LinkButton, Loading, Menu, Progress, useLoad, useToast } from "../ui/kit.jsx";
+import { Button, cx, Drawer, Empty, ErrorNote, LinkButton, Loading, Menu, Progress, useLoad, useToast } from "../ui/kit.jsx";
 import { LIST_STARTED, listName } from "../ui/listActions.jsx";
 import { ProviderMark } from "../ui/marks.jsx";
 import { AddressActions, blockedMessage, copyEmails, ResultBody, resultEmail } from "../ui/ResultPanel.jsx";
 import { Results, useResults } from "../ui/Results.jsx";
+
+const TONE = { green: "bg-emerald-500", amber: "bg-amber-500", red: "bg-rose-500", slate: "bg-slate-400" };
 
 // Live progress over server-sent events; plain polling when the stream is not available.
 function useJob(id, stamp) {
@@ -91,7 +93,7 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
   ];
   const exportItems = [
     { label: "All results", count: job.processed, onSelect: () => exportRows() },
-    ...STATUS_ORDER.filter(key => counts[key]).map(key => ({ label: statusMeta(key).label, count: counts[key], onSelect: () => exportRows({ status: key }) })),
+    ...GROUPS.filter(([key]) => job.groups[key] > 0).map(([key, label, , statuses]) => ({ label, count: job.groups[key], onSelect: () => exportRows({ status: statuses.join() }) })),
   ];
 
   return (
@@ -113,7 +115,7 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
       {["queued", "running"].includes(job.status) && (
         <div className="px-4 pb-3" role="status">
           <Progress value={job.processed} max={job.total} />
-          <p className="mt-1.5 text-[13px] tabular-nums text-muted">{job.status === "queued" ? "Waiting to start" : job.retry_round > 0 ? "Rechecking rows that had no answer" : `${number(job.processed)} of ${number(job.total)} rows checked`}</p>
+          <p className="mt-1.5 text-[13px] tabular-nums text-muted">{job.status === "queued" ? "Waiting to start" : job.retry_round > 0 ? "Rechecking rows that had no answer" : `${number(job.processed)} of ${number(job.total)} rows checked`}{job.estimate && `. ${duration(job.estimate)} left`}</p>
         </div>
       )}
       {paused && (
@@ -123,6 +125,21 @@ export default function Job({ id, route, stamp, onListChange, onAsk }) {
       )}
       {job.status === "retry_wait" && <p role="status" className="px-4 pb-3 text-[13px] text-amber-700 dark:text-amber-300">{number(job.waiting)} {job.waiting === 1 ? "row is" : "rows are"} waiting on the mail server. The next check is at {date(job.retry_at)}. Everything else is ready to export.</p>}
       {job.status === "failed" && <p role="alert" className="px-4 pb-3 text-[13px] text-rose-600 dark:text-rose-400">The list stopped because of a server error ({job.error}). {number(job.processed)} of {number(job.total)} rows are done; Resume continues from there.</p>}
+      {job.processed > 0 && (
+        <div className="grid grid-cols-2 gap-2 px-4 pb-4 sm:grid-cols-4" role="group" aria-label="What to do with these emails">
+          {GROUPS.map(([key, label, tone, statuses]) => {
+            const value = statuses.join();
+            const on = view.filters.status === value;
+            return (
+              <button key={key} type="button" aria-pressed={on} disabled={!job.groups[key] && !on} onClick={() => view.filter({ status: on ? "" : value })}
+                className={cx("rounded-xl border px-3 py-2 text-left transition-colors disabled:cursor-default", on ? "border-brand-500 bg-brand-600/10" : "border-line enabled:hover:bg-panel")}>
+                <span className="flex items-center gap-1.5 text-[13px] text-muted"><span className={cx("size-2 rounded-full", TONE[tone])} aria-hidden="true" />{label}</span>
+                <span className="text-lg font-semibold tabular-nums">{number(job.groups[key])}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       <div className="border-t border-line" />
       <Results view={view} name={`list.${id}`} label={listName(job)} searchLabel="Search rows" columns={columns} rowKey={row => row.row_no} onOpen={openRow} openKey={current ? current.row_no : undefined}
         empty={<Empty title={active ? "Results appear here as rows are checked" : "No rows were checked"} />}

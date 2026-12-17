@@ -114,3 +114,18 @@ there go straight to scoring.
 - A list is stopped for good when over half of the first 200 addresses a mail server was asked
   about do not exist, or, before any check, when over 5% of its people opted out. Rows settled
   without a mail server do not count. `oikko-email limits release <account>` overrules it.
+
+## What the client sees
+
+- `POST /imports/{id}/summary` counts an upload before anything is spent: duplicates, rows
+  already checked by this workspace, blocked and unusable rows, the most it can cost, and
+  when it would be done. It never says that another workspace asked about an address.
+- `pipeline/estimate.py` measures how many rows a minute are answered. Workspaces take equal
+  turns, so the work ahead of a list is the sum of `min(theirs, ours)`. With daily caps the
+  estimate runs into the next days.
+- `pipeline/advice.py` groups the statuses: safe, risky, don't send, unknown (`groups` on a
+  list, `send` on a row, `oikko_send` in exports).
+- `saas/webhook_store.py` sends `list.completed`, `list.paused` and `list.failed`, signed
+  like the campaign webhooks, without addresses in them. It connects only to public hosts.
+- `Idempotency-Key` on `POST /verify`, `/find` and `/list-jobs` makes a repeated request
+  return the first answer for 24 hours.

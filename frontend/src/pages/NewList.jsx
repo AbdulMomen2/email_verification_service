@@ -1,12 +1,12 @@
 import { ClipboardPaste, Columns3, FileSpreadsheet, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api.js";
-import { number } from "../lib/format.js";
+import { duration, number } from "../lib/format.js";
 import { takeHandOff } from "../lib/handoff.js";
 import { go } from "../lib/router.js";
 import { FIELDS, planFor } from "../lib/verdict.js";
 import { AddCredits, useCredits } from "../ui/credits.jsx";
-import { Button, cx, ErrorNote, Field, Input, LinkButton, Select, Spinner, Textarea, useToast } from "../ui/kit.jsx";
+import { Button, cx, ErrorNote, Field, Input, LinkButton, Select, Spinner, Textarea, useLoad, useToast } from "../ui/kit.jsx";
 import { LIST_STARTED } from "../ui/listActions.jsx";
 
 const MAX_BYTES = 64 * 1024 * 1024;
@@ -141,6 +141,11 @@ function Summary({ imported, onBack, onStarted }) {
   const [error, setError] = useState(null);
   const ignoring = ignoreEmails && plan.canIgnoreEmails;
   const left = credits?.enforced ? credits.available : null;
+  const chosen = { job_type: "find_missing", mapping: fields, ignore_emails: ignoring };
+  // Counted on the server, again after every change of columns.
+  const counted = useLoad(async () => (ready ? api(`/svc/imports/${imported.import_id}/summary`, { method: "POST", body: chosen }) : null), [JSON.stringify(chosen), ready]);
+  const summary = ready && !counted.loading ? counted.data : null;
+  const most = summary ? summary.max_credits : imported.rows;
   const open = editing || !ready;
   const fieldAt = index => Object.keys(fields).find(key => fields[key] === index) || "";
   const shown = imported.columns.map((column, index) => ({ column, index, field: fieldAt(index) })).filter(item => open || item.field);
@@ -155,7 +160,7 @@ function Summary({ imported, onBack, onStarted }) {
     setBusy(true);
     setError(null);
     try {
-      onStarted(await api("/svc/list-jobs", { method: "POST", body: { import_id: imported.import_id, job_type: "find_missing", mapping: fields, name: name.trim(), ignore_emails: ignoring } }));
+      onStarted(await api("/svc/list-jobs", { method: "POST", body: { ...chosen, import_id: imported.import_id, name: name.trim() } }));
     } catch (failure) {
       setError(failure);
       setBusy(false);
@@ -164,9 +169,17 @@ function Summary({ imported, onBack, onStarted }) {
 
   const facts = [
     ["Leads", number(imported.rows)],
-    left !== null && ["Costs at most", `${number(imported.rows)} ${imported.rows === 1 ? "credit" : "credits"}`, "1 per verified email"],
+    left !== null && ["Costs at most", `${number(most)} ${most === 1 ? "credit" : "credits"}`, "1 per verified email"],
     left !== null && ["You have", `${number(left)} ${left === 1 ? "credit" : "credits"}`],
+    ready && !counted.error && ["Done in", summary ? (summary.estimate ? duration(summary.estimate) : "A moment") : "Counting…"],
   ].filter(Boolean);
+  const inside = summary && [
+    [summary.to_check, "to check"],
+    [summary.known, "already checked"],
+    [summary.duplicates, summary.duplicates === 1 ? "duplicate" : "duplicates"],
+    [summary.blocked, "blocked"],
+    [summary.unusable, "without a usable email or name"],
+  ].filter(([count]) => count > 0).map(([count, label]) => `${number(count)} ${label}`).join(", ");
 
   return (
     <form onSubmit={start} className="flex min-h-0 flex-1 flex-col">
@@ -175,6 +188,8 @@ function Summary({ imported, onBack, onStarted }) {
         <dl className="flex flex-wrap gap-x-10 gap-y-4">
           {facts.map(([label, value, hint]) => <div key={label}><dt className="text-[13px] text-muted">{label}</dt><dd className="text-xl font-semibold tabular-nums">{value}</dd>{hint && <dd className="text-[13px] text-muted">{hint}</dd>}</div>)}
         </dl>
+        <p className="!mt-3 min-h-5 text-[13px] text-muted" aria-live="polite">{inside}</p>
+        {ready && counted.error && <ErrorNote error={counted.error} onRetry={counted.reload} />}
         {imported.warnings?.length > 0 && <ul className="space-y-1 text-[13px] text-amber-700 dark:text-amber-300">{imported.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul>}
 
         <section aria-labelledby="columns">
@@ -220,7 +235,7 @@ function Summary({ imported, onBack, onStarted }) {
       </div>
       <div className="shrink-0 space-y-3 border-t border-line px-4 py-3 lg:px-8">
         <ErrorNote error={error} />
-        {left !== null && left < imported.rows && (
+        {left !== null && (left === 0 || left < most) && (
           <div className="flex flex-wrap items-center gap-3 text-[13px] text-amber-700 dark:text-amber-300">
             <p>{left > 0 ? "If your credits run out, the list pauses and continues when you add more." : "You have no credits left. Add credits to start this list."}</p><AddCredits />
           </div>

@@ -2,6 +2,15 @@
 
 export const number = value => (value ?? 0).toLocaleString();
 
+// "About 5 to 8 minutes", from an estimate in minutes.
+export function duration({ minutes_from: from, minutes_to: to }) {
+  if (to <= 1) return "Under a minute";
+  const [size, unit] = to < 90 ? [1, "minute"] : to < 48 * 60 ? [60, "hour"] : [1440, "day"];
+  const low = Math.max(1, Math.floor(from / size));
+  const high = Math.max(1, Math.ceil(to / size));
+  return `About ${low === high ? number(high) : `${number(low)} to ${number(high)}`} ${unit}${high === 1 ? "" : "s"}`;
+}
+
 // Few enough that the next list may not finish.
 export const creditLevel = left => (left <= 0 ? "empty" : left < 20 ? "low" : "ok");
 

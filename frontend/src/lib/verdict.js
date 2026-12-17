@@ -123,6 +123,14 @@ export const MODES = { verify: "Verify emails", find: "Find emails", find_missin
 // Statuses in the order people act on them.
 export const STATUS_ORDER = ["valid", "accept_all", "risky", "unknown", "invalid", "not_found", "do_not_mail"];
 
+// What to do with a result: the detailed statuses in four groups, as the server sends them.
+export const GROUPS = [
+  ["safe", "Safe to send", "green", ["valid"]],
+  ["risky", "Risky", "amber", ["accept_all", "risky"]],
+  ["dont_send", "Don’t send", "red", ["invalid", "not_found", "do_not_mail"]],
+  ["unknown", "Unknown", "slate", ["unknown"]],
+];
+
 const PROVIDERS = {
   google: "Google", microsoft365: "Microsoft 365", outlook_consumer: "Outlook.com", yahoo: "Yahoo", icloud: "iCloud",
   gmx: "GMX", proton: "Proton", zoho: "Zoho", fastmail: "Fastmail", yandex: "Yandex", godaddy: "GoDaddy", ionos: "IONOS",

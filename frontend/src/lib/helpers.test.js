@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { countLines, guessEmailColumn, parseCsvPreview } from "./csv.js";
-import { ago, creditLevel, percent, primaryReason, rate, reason } from "./format.js";
+import { ago, creditLevel, duration, percent, primaryReason, rate, reason } from "./format.js";
 import { errorMessage } from "./api.js";
 import { parseCompany, parseEmails } from "./input.js";
 import { parseRoute, withQuery } from "./router.js";
@@ -37,6 +37,15 @@ test("format helpers explain values", () => {
   assert.equal(primaryReason(["SYNTAX_OK", "MX_PRESENT", "MAILBOX_EVIDENCE_REQUIRED", "MAILBOX_UNCHECKED"]),
     "MAILBOX_EVIDENCE_REQUIRED");
   assert.equal(ago(new Date(Date.now() - 3 * 3600 * 1000).toISOString()), "3 hours ago");
+});
+
+test("finish estimates read as a range", () => {
+  const text = (from, to) => duration({ minutes_from: from, minutes_to: to });
+  assert.equal(text(0.1, 0.2), "Under a minute");
+  assert.equal(text(0.8, 1.3), "About 1 to 2 minutes");
+  assert.equal(text(40, 65), "About 40 to 65 minutes");
+  assert.equal(text(61, 100), "About 1 to 2 hours");
+  assert.equal(text(3000, 4300), "About 2 to 3 days");
 });
 
 test("a low balance is noticed before it is empty", () => {

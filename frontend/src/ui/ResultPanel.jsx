@@ -47,16 +47,19 @@ export function ResultBody({ result, pending, nextCheck, failed, heading, onSugg
           {result.steps?.length > 0 && <Section title="Checks"><StepList steps={result.steps} /></Section>}
           {children}
         </div>
-      ) : <div role="tabpanel" className="py-3">{email?.includes("@") ? <History email={email} key={`${email}-${result.verified_at}`} /> : <p className="text-[13px] text-muted">There is no address to show activity for.</p>}</div>}
+      ) : <div role="tabpanel" className="py-3">{email?.includes("@") ? <History email={email} result={result.mode === "find" ? result.verification || result : result} key={`${email}-${result.verified_at}`} /> : <p className="text-[13px] text-muted">There is no address to show activity for.</p>}</div>}
     </>
   );
 }
 
 // Every time a mail server was asked about this address, newest first.
-function History({ email }) {
+function History({ email, result }) {
   const { data, error, reload } = useLoad(() => api("/svc/verify/history", { method: "POST", body: { email, limit: 50 } }), [email]);
   if (error) return <ErrorNote error={error} onRetry={reload} />;
   if (!data) return <Spinner />;
+  if (!data.attempts.length && result.smtp_code && result.verified_at) {
+    return <div className="flex items-center justify-between gap-3 text-[13px]"><span className="text-muted">{date(result.verified_at)}</span><StatusBadge status={result.status} /></div>;
+  }
   if (!data.attempts.length) return <p className="text-[13px] text-muted">No mail server has been asked about this address.</p>;
   return (
     <ul className="divide-y divide-line text-[13px]">
