@@ -1,0 +1,63 @@
+name: Deploy
+
+# Press "Run workflow" to put the main branch on the server, or to go back to a version that is
+# still there. Who did it and which run it was end up in the server's change log.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: What to do
+        type: choice
+        options: [deploy, rollback, status]
+        default: deploy
+      version:
+        description: "Only for rollback: the version to go back to (see status)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server
+  cancel-in-progress: false
+
+jobs:
+  tests:
+    if: inputs.action == 'deploy' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  server:
+    needs: tests
+    if: >-
+      always() && github.ref == 'refs/heads/main'
+      && (needs.tests.result == 'success' || inputs.action != 'deploy')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.action == 'deploy'
+        with:
+          name: version
+      - name: Talk to the server
+        env:
+          KEY: ${{ secrets.SERVER_SSH_KEY }}
+          HOST: ${{ vars.SERVER_HOST }}
+          HOST_KEY: ${{ vars.SERVER_HOST_KEY }}
+          ACTION: ${{ inputs.action }}
+          VERSION: ${{ inputs.version }}
+          WHO: ${{ github.actor }}
+          RUN: ${{ github.run_id }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/key
+          printf '%s %s\n' "$HOST" "$HOST_KEY" > ~/.ssh/known_hosts
+          input=/dev/null
+          if [ "$ACTION" = deploy ]; then
+            input=$(ls oikko-*.tar.gz); VERSION=${input#oikko-}; VERSION=${VERSION%.tar.gz}
+          fi
+          [[ ${VERSION:=-} =~ ^[0-9a-f-]{1,12}$ ]] || { echo "Not a version: $VERSION"; exit 1; }
+          ssh -i ~/.ssh/key -o StrictHostKeyChecking=yes -o BatchMode=yes "oikko-deploy@$HOST" \
+            "$ACTION $VERSION $WHO $RUN" < "$input" | tee -a "$GITHUB_STEP_SUMMARY"
+          rm -f ~/.ssh/key

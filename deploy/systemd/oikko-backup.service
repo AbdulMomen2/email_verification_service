@@ -5,5 +5,4 @@ After=postgresql.service
 [Service]
 Type=oneshot
 User=oikko
-UMask=0077
-ExecStart=/bin/sh -ec 'f=/var/backups/oikko/oikko-$$(date -u +%%Y-%%m-%%dT%%H%%M).dump; pg_dump -h /var/run/postgresql -n oikko -Fc oikkoai > $$f.part; pg_restore -l $$f.part > /dev/null; mv $$f.part $$f; find /var/backups/oikko -name "oikko-*.dump" -mtime +14 -delete; echo backup written: $$f'
+ExecStart=/usr/local/lib/oikko/backup.sh

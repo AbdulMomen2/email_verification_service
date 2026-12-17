@@ -1,8 +1,10 @@
 name: SDK compatibility
 
 on:
-  pull_request:
+  # Five languages take a lot of runner minutes, so only when the API or the SDKs change.
   push:
+    branches: [main]
+    paths: ["src/oikko_email/api/**", "sdk/**", "scripts/generate_sdks.sh", ".github/workflows/sdk-smoke.yml"]
   workflow_dispatch:
 
 permissions:

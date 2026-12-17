@@ -1,0 +1,22 @@
+[Unit]
+Description=Oikko list workers
+After=postgresql.service network-online.target
+
+[Service]
+User=oikko
+EnvironmentFile=/etc/oikko/oikko.env
+Environment=OIKKO_JOBS_POOL_SIZE=10 OIKKO_JOBS_POOL_OVERFLOW=15 OIKKO_JOBS_POOL_TIMEOUT=20
+WorkingDirectory=/var/lib/oikko
+ExecStart=/opt/oikko/current/.venv/bin/oikko-email list-worker --threads 8
+TimeoutStopSec=60
+Restart=on-failure
+RestartSec=3
+MemoryMax=1500M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/oikko
+
+[Install]
+WantedBy=multi-user.target

@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# `oikko <command>`: the operator's tool on the server, with the service's user and settings.
-# What it was asked to do is written to the change log (not the output).
+# `oikko <command>`: the operator's tool, with the service's user and settings. What it is
+# asked to do goes to the change log (the command only, no addresses).
 set -euo pipefail
-[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
-case ${1:-} in
-  version) cat /opt/oikko/current/VERSION; exit ;;
-  changes) tail -n "${2:-30}" /var/log/oikko/changes.log; exit ;;
-  rollback)
-    target=/opt/oikko/releases/${2:?usage: oikko rollback <version>; versions: $(ls /opt/oikko/releases | xargs)}
-    [ -x "$target/.venv/bin/oikko-email" ] || { echo "No such version" >&2; exit 1; }
-    ln -sfn "$target" /opt/oikko/current
-    for unit in oikko-web oikko-worker; do systemctl is-enabled --quiet $unit 2>/dev/null && systemctl restart $unit; done
-    echo "$(date -Is) by=${SUDO_USER:-root} rollback to $2" | tee -a /var/log/oikko/changes.log; exit ;;
-esac
-echo "$(date -Is) by=${SUDO_USER:-root} ran: oikko ${1:-}" >> /var/log/oikko/changes.log
-cd /var/lib/oikko
+release=/opt/oikko/current
+if [ "${1:-}" != --here ]; then
+  case ${1:-} in
+    version) exec cat $release/VERSION ;;
+    changes) exec tail -n "${2:-30}" /var/log/oikko/changes.log ;;
+  esac
+  echo "$(date -Is) by=${SUDO_USER:-$USER} ran: oikko ${1:-} ${2:-}" |
+    sed -E 's/[^ ]+@[^ ]+/[address]/g' | sudo tee -a /var/log/oikko/changes.log >/dev/null
+  cd /tmp && exec sudo -u oikko "$0" --here "$@"
+fi
+shift
+if [ "${1:-}" = --release ]; then release=/opt/oikko/releases/$2; shift 2; fi
 set -a; . /etc/oikko/oikko.env; set +a
-exec setpriv --reuid oikko --regid oikko --init-groups /opt/oikko/current/.venv/bin/oikko-email "$@"
+cd /var/lib/oikko
+if [ "${1:-}" = --migrate ]; then exec "$release/.venv/bin/python" -m oikko_email.jobs.worker --migrate; fi
+exec "$release/.venv/bin/oikko-email" "$@"
