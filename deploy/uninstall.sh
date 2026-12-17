@@ -8,6 +8,8 @@ systemctl disable --quiet --now oikko-backup.timer oikko-web oikko-worker 2>/dev
 rm -f /etc/systemd/system/oikko-*.service /etc/systemd/system/oikko-*.timer
 rm -rf /etc/sudoers.d/oikko /etc/ssh/oikko /usr/local/bin/oikko /opt/oikko
 systemctl daemon-reload
+rm -rf /etc/nginx/sites-enabled/oikko /etc/nginx/sites-available/oikko /etc/nginx/oikko /var/lib/oikko-acme
+if nginx -t 2>/dev/null; then systemctl reload nginx; fi
 userdel oikko-deploy 2>/dev/null || true
 if [ "${1:-}" = --with-data ]; then
   (cd / && sudo -u postgres psql -v ON_ERROR_STOP=1 -d oikkoai \

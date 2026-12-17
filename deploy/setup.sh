@@ -39,7 +39,8 @@ fi
 
 # ----- settings: made once, never overwritten
 if [ ! -f /etc/oikko/oikko.env ]; then
-  sed "s/@SALT@/$(openssl rand -hex 32)/" "$here/oikko.env" > /etc/oikko/oikko.env
+  # Nobody can sign up until the operator names someone.
+  sed -e "s/@SALT@/$(openssl rand -hex 32)/" -e "s/@SIGNUP@/nobody.invalid/" "$here/oikko.env" > /etc/oikko/oikko.env
   chown root:oikko /etc/oikko/oikko.env
   chmod 640 /etc/oikko/oikko.env
   log "created /etc/oikko/oikko.env"
@@ -85,4 +86,38 @@ if [ -f "$here/pipeline.pub" ]; then
   install -d -m 755 -o root -g root /opt/oikko/.ssh
   ln -sfn /etc/ssh/oikko/authorized_keys /opt/oikko/.ssh/authorized_keys
 fi
+
+# ----- web address (deploy/run-setup.sh ... --host NAME): Nginx and a certificate
+site=/etc/nginx/sites-available/oikko
+put_site() {  # a site Nginx does not accept is taken back, so the other sites keep working
+  [ ! -f $site ] || cp $site /tmp/oikko-site.old
+  sed "s/@HOST@/$host/g" "$here/nginx/$1" > $site
+  ln -sfn $site /etc/nginx/sites-enabled/oikko
+  if nginx -t 2>/tmp/oikko-nginx.log; then
+    systemctl reload nginx
+  else
+    cat /tmp/oikko-nginx.log >&2
+    if [ -f /tmp/oikko-site.old ]; then cp /tmp/oikko-site.old $site; else rm -f $site /etc/nginx/sites-enabled/oikko; fi
+    log "Nginx refused $1; it was taken back"; exit 1
+  fi
+  rm -f /tmp/oikko-site.old /tmp/oikko-nginx.log
+}
+if [ -f "$here/HOST" ]; then
+  host=$(cat "$here/HOST")
+  install -d -m 755 /etc/nginx/oikko /var/lib/oikko-acme
+  install -m 644 "$here/nginx/common.conf" "$here/nginx/proxy.conf" /etc/nginx/oikko/
+  if [ ! -d "/etc/letsencrypt/live/$host" ]; then
+    put_site site-http.conf
+    if certbot certonly --quiet --non-interactive --agree-tos --webroot -w /var/lib/oikko-acme \
+      -d "$host" --deploy-hook "systemctl reload nginx"; then
+      log "certificate for $host, renewed by certbot's own timer"
+    else
+      log "no certificate for $host yet: does its DNS record point here?"
+    fi
+  fi
+  if [ -d "/etc/letsencrypt/live/$host" ]; then put_site site-https.conf; log "site $host is on"; fi
+fi
+
+# ----- the app runs from the first deployment on
+if [ -e /opt/oikko/current ]; then systemctl enable --quiet --now oikko-web oikko-worker; fi
 log "setup finished"

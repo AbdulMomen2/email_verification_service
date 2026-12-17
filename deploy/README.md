@@ -36,7 +36,7 @@ Once, and again only after a change to `deploy/` (units, users, tools):
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C oikko-pipeline -f pipeline-key
-deploy/run-setup.sh ubuntu@144.217.26.250 pipeline-key.pub
+deploy/run-setup.sh ubuntu@144.217.26.250 --key pipeline-key.pub --host app.example.com
 ssh-keyscan -t ed25519 144.217.26.250     # compare with the server before trusting it
 ```
 
@@ -48,9 +48,10 @@ In the GitHub repository, Settings > Secrets and variables > Actions:
 | Variable | `SERVER_HOST` | `144.217.26.250` |
 | Variable | `SERVER_HOST_KEY` | `ssh-ed25519 AAAA...` from `ssh-keyscan` |
 
-The web app and the list workers are installed but off:
-`sudo systemctl enable --now oikko-web oikko-worker`. The app listens on 127.0.0.1:8010 and
-needs an Nginx site in front of it.
+The app listens on 127.0.0.1:8010 with Nginx in front (`/etc/nginx/sites-available/oikko`,
+`/etc/nginx/oikko`). The certificate comes from Let's Encrypt and renews itself. Run the setup
+again after the first deployment, or once the DNS record of the host exists: it does what is
+still missing. Who may create an account is `OIKKO_SIGNUP_ALLOW` in `oikko.env`.
 
 ## Looking after it
 
