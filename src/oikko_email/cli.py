@@ -7,6 +7,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import asdict
+from functools import partial
 from importlib.metadata import version
 from io import StringIO
 from pathlib import Path
@@ -369,9 +370,10 @@ def _load_test(args) -> int:
     from oikko_email.loadtest.run import LoadTest, Plan, own_database, table
 
     args.folder.mkdir(parents=True)
+    say = partial(print, flush=True)
     plan = Plan(args.clients, args.leads, args.big, arrive_s=args.arrive)
     with own_database(args.folder.resolve(), args.port) as (dsn, restart):
-        found = LoadTest(plan, dsn, args.folder.resolve(), restart).run()
+        found = LoadTest(plan, dsn, args.folder.resolve(), restart, say).run()
     (args.folder / "report.json").write_text(json.dumps(found, indent=1))
     print(table(found))
     return 0 if found["passed"] else 1

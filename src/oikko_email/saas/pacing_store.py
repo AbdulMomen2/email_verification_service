@@ -1,7 +1,8 @@
 """`verification.pacing.Pacer` for many workers: the state is in PostgreSQL.
 
-Every session is granted in one short transaction under one lock, so limits per company,
-per provider and per sending address hold across all threads, processes and machines.
+Every session is granted in one short transaction under the lock of its sending address. A
+company belongs to one address, so limits per company, per provider and per address hold
+across all threads, processes and machines.
 
 Sending addresses (`egress`) have a daily cap that grows after clean days and halves when
 receivers refuse us. A company stays with the address that first contacted it, and a refusal
@@ -58,7 +59,7 @@ CREATE TABLE IF NOT EXISTS pacing_sessions (
     expires_at timestamptz NOT NULL
 );
 """
-LOCK = 7_240_611  # advisory lock for every pacing decision
+LOCK = 7_240_611  # advisory lock class; the second key is the sending address
 # Renewed while the worker lives; the places of a killed one are free again after this.
 SESSION_LEASE = timedelta(seconds=settings.get("pacing.session_lease_s", 40))
 RENEW_S = SESSION_LEASE.total_seconds() / 4
@@ -118,9 +119,12 @@ class PostgresPacer:
             )
 
     @contextmanager
-    def _locked(self):
+    def _locked(self, name: str):
         with self.store.connect() as connection:
-            connection.execute("SELECT pg_advisory_xact_lock(%s)", (LOCK,))
+            # Lost in a crash of the database: at most the last moments of pacing, while
+            # nothing is sent anyway. Waiting for the disk here would hold up every worker.
+            connection.execute("SET LOCAL synchronous_commit = off")
+            connection.execute("SELECT pg_advisory_xact_lock(%s, hashtext(%s))", (LOCK, name))
             # Taken after the lock: decisions are ordered, and so are their times.
             yield (
                 connection,
@@ -163,6 +167,7 @@ class PostgresPacer:
                 self._mine.discard(session)
             try:
                 with self.store.connect() as connection:
+                    connection.execute("SET LOCAL synchronous_commit = off")
                     connection.execute("DELETE FROM pacing_sessions WHERE id = %s", (session,))
             except Exception:  # the place runs out by itself; the result must not be lost
                 logger.exception("pacing_release_failed")
@@ -195,8 +200,10 @@ class PostgresPacer:
 
     def _grant(self, session, domain, provider, max_wait, checks) -> tuple[str, float]:
         queued = max_wait is not None
-        with self._locked() as (connection, now):
-            name = self._address_for(connection, domain, now)
+        name = self._address(domain)
+        with self.store.connect() as connection:  # most of the time there is no need to queue
+            self._room(connection, name, domain, provider, queued)
+        with self._locked(name) as (connection, now):
             keys = {domain: None, _provider_key(provider, name): None}
             for row in connection.execute(
                 "SELECT * FROM pacing_state WHERE key = ANY(%s)", (list(keys),)
@@ -210,25 +217,10 @@ class PostgresPacer:
             if state["used"] + checks > cap:
                 raise Deferred(_until_tomorrow(now))
 
-            connection.execute("DELETE FROM pacing_sessions WHERE expires_at < %s", (now,))
-            running = connection.execute(
-                "SELECT count(*) FILTER (WHERE egress = %s) AS address,"
-                " count(*) FILTER (WHERE egress = %s AND provider = %s) AS provider,"
-                " count(*) FILTER (WHERE domain = %s) AS domain FROM pacing_sessions",
-                (name, name, provider, domain),
-            ).fetchone()
-            sessions = self.settings.global_sessions
-            at_provider = self.settings.provider_sessions
-            if queued:
-                sessions, at_provider = max(1, sessions - 1), max(1, at_provider - 1)
-            if queued and running["domain"]:
-                raise Deferred(1 + random.random())  # other companies can go on meanwhile
-            if (
-                running["address"] >= sessions
-                or running["provider"] >= at_provider
-                or running["domain"] >= 1
-            ):
-                raise Full
+            connection.execute(
+                "DELETE FROM pacing_sessions WHERE egress = %s AND expires_at < %s", (name, now)
+            )
+            self._room(connection, name, domain, provider, queued)
 
             start = max(now, (keys[domain] or {}).get("next_start") or now)
             wait = (start - now).total_seconds()
@@ -245,12 +237,46 @@ class PostgresPacer:
                 (session, domain, provider, name, now + SESSION_LEASE),
             )
             connection.execute("UPDATE egress SET used = used + %s WHERE id = %s", (checks, name))
-            connection.execute(
-                "INSERT INTO egress_domains (domain, egress) VALUES (%s, %s)"
-                " ON CONFLICT (domain) DO UPDATE SET egress = EXCLUDED.egress",
-                (domain, name),
-            )
         return name, wait
+
+    def _room(self, connection, name, domain, provider, queued: bool) -> None:
+        """Raises unless there is a free place at the address, the provider and the company."""
+        running = connection.execute(
+            "SELECT count(*) AS address, count(*) FILTER (WHERE provider = %s) AS provider,"
+            " count(*) FILTER (WHERE domain = %s) AS domain FROM pacing_sessions"
+            " WHERE egress = %s AND expires_at > now()",
+            (provider, domain, name),
+        ).fetchone()
+        sessions = self.settings.global_sessions
+        at_provider = self.settings.provider_sessions
+        if queued:
+            sessions, at_provider = max(1, sessions - 1), max(1, at_provider - 1)
+        if queued and running["domain"]:
+            raise Deferred(1 + random.random())  # other companies can go on meanwhile
+        if (
+            running["address"] >= sessions
+            or running["provider"] >= at_provider
+            or running["domain"] >= 1
+        ):
+            raise Full
+
+    def _address(self, domain: str) -> str:
+        """The address this company belongs to; a new company is given one for good."""
+        with self.store.connect() as connection:
+            now = connection.execute("SELECT now() AS now").fetchone()["now"]
+            name = self._address_for(connection, domain, now)
+            row = connection.execute(
+                "SELECT egress FROM egress_domains WHERE domain = %s", (domain,)
+            ).fetchone()
+            if row is None or row["egress"] != name:
+                # Two workers may get here at once: the first one decides.
+                name = connection.execute(
+                    "INSERT INTO egress_domains AS d (domain, egress) VALUES (%s, %s)"
+                    " ON CONFLICT (domain) DO UPDATE SET egress = CASE WHEN d.egress = ANY(%s)"
+                    " THEN d.egress ELSE EXCLUDED.egress END RETURNING egress",
+                    (domain, name, list(self.addresses)),
+                ).fetchone()["egress"]
+        return name
 
     def _address_for(self, connection, domain: str, now: datetime) -> str:
         known = connection.execute(
@@ -310,11 +336,12 @@ class PostgresPacer:
         """Count consecutive refusals and trip the breakers (as `Pacer.record`), and judge the
         address: `blocked` is a refusal of us, `listed` a reply naming a blocklist."""
         rules = self.settings
-        with self._locked() as (connection, now):
+        with self.store.connect() as connection:
             known = connection.execute(
                 "SELECT egress FROM egress_domains WHERE domain = %s", (domain,)
             ).fetchone()
-            name = known["egress"] if known else next(iter(self.addresses))
+        name = known["egress"] if known else next(iter(self.addresses))
+        with self._locked(name) as (connection, now):
             provider_key = _provider_key(provider, name)
 
             def bump(key: str, limit: int, cooldown: float, extra: float = 0) -> None:

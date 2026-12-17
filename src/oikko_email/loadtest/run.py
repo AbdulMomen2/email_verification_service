@@ -487,7 +487,7 @@ def own_database(folder: Path, port: int):
         )
     options = (
         f"-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=''"
-        " -c max_connections=250 -c shared_buffers=256MB -c max_wal_size=2GB"
+        " -c max_connections=250 -c shared_buffers=256MB -c max_wal_size=512MB"
     )
 
     def start() -> None:
