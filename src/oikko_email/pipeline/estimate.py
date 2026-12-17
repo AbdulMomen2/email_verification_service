@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS queue_rate (
 );
 """
 PARTS = 16  # so that workers rarely wait for each other's row
-WINDOW = 10  # minutes of work the speed is measured over
+WINDOW = 3  # minutes of work the speed is measured over; longer lags behind when it changes
 SPREAD = (0.8, 1.3)
 CHECKS_PER_ROW = 1.2
 
