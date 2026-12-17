@@ -431,6 +431,7 @@ def purge(store, history_months: int) -> None:
     """Hourly housekeeping: expired cache rows, finished lookups, old attempt history."""
     from oikko_email.saas.audit_store import purge_audit
     from oikko_email.saas.idempotency import purge as purge_requests
+    from oikko_email.saas.learning_store import purge as purge_learning
     from oikko_email.saas.verifier_store import PostgresVerifierCache
 
     PostgresVerifierCache(store, "").purge_expired()
@@ -438,6 +439,7 @@ def purge(store, history_months: int) -> None:
         connection.execute("DELETE FROM lookup_requests WHERE expires_at <= now()")
         purge_audit(connection)
         purge_requests(connection)
+        purge_learning(connection)
         connection.execute("DELETE FROM queue_rate WHERE minute < now() - interval '1 day'")
         ensure_partitions(connection)
         drop_old_partitions(connection, history_months)

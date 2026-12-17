@@ -180,8 +180,11 @@ class CreditStore:
 
     def settle(self, ref: str, result: dict) -> dict:
         """Charge a finished lookup and free its hold. Safe to call twice."""
+        from oikko_email.saas.learning_store import note_answers
+
         with self.store.connect() as connection:
             charge(connection, self.tenant, [result], "lookup")
+            note_answers(connection, self.tenant, [result])
             connection.execute("DELETE FROM credit_holds WHERE ref = %s", (ref,))
         return result
 

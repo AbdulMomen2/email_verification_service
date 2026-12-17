@@ -8,6 +8,14 @@ import { Button, Confirm, CopyButton, cx, ErrorNote, Menu, Spinner, useLoad, use
 
 export const resultEmail = result => (result.mode === "find" ? result.email : result.normalized || result.email);
 
+// Where the score of an address at an accept-all company comes from.
+function scoreNote({ reasons = [], verification }) {
+  const all = [...reasons, ...(verification?.reasons || [])];
+  const sends = all.find(item => item.startsWith("measured_on:"))?.split(":")[1];
+  if (sends) return `The score is the share delivered in ${number(Number(sends))} real sends to addresses like this.`;
+  return all.includes("score_is_an_estimate") ? "The score is an estimate. This company’s server accepts every address, so it can’t confirm one." : "";
+}
+
 // Everything known about one result. Used by Find, Verify and list rows.
 export function ResultBody({ result, pending, nextCheck, failed, heading, onSuggestion, children }) {
   const [tab, setTab] = useState("details");
@@ -27,6 +35,7 @@ export function ResultBody({ result, pending, nextCheck, failed, heading, onSugg
             : pending ? `No final answer yet. ${nextCheck ? `The next check is at ${date(nextCheck)}.` : "This page updates when it arrives."}`
               : `${subStatus(result.sub_status)}. ${meta.help}`}
         </p>
+        {scoreNote(result) && <p className="mt-2 text-[13px] text-muted">{scoreNote(result)}</p>}
         {result.replaces && <p className="mt-3 break-words rounded-lg border border-line px-3 py-2 text-[13px]">Replaces {result.replaces.email} from your file. {subStatus(result.replaces.sub_status)}.</p>}
         {result.did_you_mean && (
           <p className="mt-3 rounded-lg border border-line px-3 py-2 text-[13px]">

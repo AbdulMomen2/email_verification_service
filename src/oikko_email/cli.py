@@ -111,6 +111,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     limits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
     limits.add_argument("--daily-leads", type=int)
     limits.add_argument("--active-lists", type=int)
+    learned = commands.add_parser(
+        "report", help="Bounces, unknown answers, refusals and checks per earned credit."
+    )
+    learned.add_argument("--days", type=int, default=30)
     egress = commands.add_parser("egress", help="Show or change our sending addresses.")
     egress.add_argument("action", nargs="?", choices=("show", "resume", "cap"), default="show")
     egress.add_argument("address", nargs="?", help="Host name of the address.")
@@ -199,6 +203,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _suppression(args)
         elif args.command == "credits":
             return _credits(args)
+        elif args.command == "report":
+            from oikko_email.saas.learning_store import report
+
+            print(json.dumps(report(_job_store(), args.days), indent=1, default=str))
+            return 0
         elif args.command == "limits":
             return _limits(args)
         elif args.command == "egress":

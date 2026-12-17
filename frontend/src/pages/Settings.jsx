@@ -12,7 +12,7 @@ const ACTIONS = {
   list_created: "Created list", list_renamed: "Renamed list", list_stopped: "Stopped list", list_resumed: "Resumed list", list_deleted: "Deleted list", list_exported: "Exported list",
   results_exported: "Exported results", results_deleted: "Deleted results", addresses_blocked: "Blocked addresses", addresses_unblocked: "Unblocked addresses",
   blocked_exported: "Exported blocked list", bounces_reported: "Reported bounces", opt_outs_added: "Added opt-outs", health_checked: "Ran mail health checks",
-  webhook_changed: "Changed webhook", webhook_removed: "Removed webhook",
+  webhook_changed: "Changed webhook", webhook_removed: "Removed webhook", send_results_added: "Added send results",
 };
 
 export default function Settings({ route, user, onUser, features }) {

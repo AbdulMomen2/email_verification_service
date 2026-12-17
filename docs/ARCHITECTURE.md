@@ -129,3 +129,19 @@ there go straight to scoring.
   like the campaign webhooks, without addresses in them. It connects only to public hosts.
 - `Idempotency-Key` on `POST /verify`, `/find` and `/list-jobs` makes a repeated request
   return the first answer for 24 hours.
+
+## Learning
+
+`saas/learning_store.py`, without any mailbox of our own:
+
+- Every final answer is noted under a keyed hash. Clients upload the report of their sending
+  tool (Usage page or `POST /outcomes`), and each result is matched to the answer given
+  before the message went out. Mailbox bounces count against us; policy bounces do not.
+- A report that names no deliveries marks bounces but gives no bounce rate.
+- Scores for accept-all companies are estimates until a score group has 1,000 real sends from
+  at least 3 workspaces; then the score is the share that was delivered.
+- Each session counts what the provider did with a random address and with addresses published
+  on company sites. If it suddenly accepts the first or rejects the second far more often than
+  in the weeks before, its accepts become `unknown` until it behaves as usual.
+- `oikko-email report` shows bounce rates with their margin, unknown and reused answers,
+  refusals, and checks per earned credit.

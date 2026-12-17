@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 from oikko_email.pipeline.estimate import count_rows
 from oikko_email.saas import webhook_store
 from oikko_email.saas.credit_store import available, charge, paid
+from oikko_email.saas.learning_store import note_answers
 from oikko_email.saas.limits_store import judge, pause
 
 LEASE = timedelta(minutes=5)
@@ -199,6 +200,7 @@ class TaskQueue:
                 tasks = tasks + [o.task for o in settled if id(o) in unpaid]
                 settled = [o for o in settled if id(o) not in unpaid]
             charge(connection, job["tenant"], [o.result for o in settled], "list", str(job["id"]))
+            note_answers(connection, job["tenant"], [o.result for o in settled])
             new = _write_rows(connection, job["id"], settled)
             base = _now()
             with connection.cursor() as cursor:
@@ -341,6 +343,7 @@ class TaskQueue:
                 "UPDATE list_jobs SET processed = processed + %s, updated_at = now() WHERE id = %s",
                 (len(new), job_id),
             )
+            note_answers(connection, batch.job["tenant"], final)
             count_rows(connection, len(answered))
             judge(connection, job_id, final)
             _refresh(connection, job_id)

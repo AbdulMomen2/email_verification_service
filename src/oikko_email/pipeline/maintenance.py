@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from oikko_email import settings
 from oikko_email.saas.health_store import HealthStore
+from oikko_email.saas.learning_store import ProviderDays
 from oikko_email.saas.verification_store import claim_task, purge
 from oikko_email.verification.canary import check_set
 
@@ -45,6 +46,10 @@ def run_health(services, trigger: str) -> None:
             "detail": item.detail,
         }
         for item in reports
+    ]
+    checks += [
+        {"name": f"honesty:{drift.provider}", "status": "fail", "detail": drift.detail}
+        for drift in ProviderDays(services.store).drifted()
     ]
     HealthStore(services.store).save(trigger, services.mode, report.ready, checks, started)
 

@@ -20,6 +20,7 @@ const SAMPLES = [["known@fixture.example.org", "Valid"], ["nobody@fixture.exampl
 
 function checkName(name) {
   if (name.startsWith("dnsbl:")) return `${LISTS[name.slice(6)]?.[0] || name.slice(6)} blocklist`;
+  if (name.startsWith("honesty:")) return `${providerLabel(name.slice(8))} answers`;
   if (name.startsWith("canary:")) return `${providerLabel(name.slice(7))} accuracy`;
   if (name.startsWith("provider:")) return `${providerLabel(name.slice(9).split("@")[0])} mail servers`;
   if (name.includes(".")) return name; // a mail server host
@@ -35,6 +36,7 @@ function fix({ name, status }) {
   if (name === "helo_matches_ptr") return "Set OIKKO_PROBE_HELO to the reverse DNS name shown above, then restart Oikko.";
   if (name === "identity") return "Set OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM to a domain you control, then restart Oikko.";
   if (name.startsWith("dnsbl:")) return "Look up the public IP on the blocklist’s site and follow its removal steps. If the IP is a home or dynamic address, use a server with a static one.";
+  if (name.startsWith("honesty:")) return "Its accepted addresses are marked unknown until it behaves as usual again.";
   if (name.startsWith("canary:")) return status === "fail" ? "This provider accepts addresses that don’t exist, so its results are marked unknown until a check is clean again." : "Correct the canary addresses in the OIKKO_CONFIG file: they must be hosted by this provider and include one that does not exist.";
   return null;
 }

@@ -30,7 +30,9 @@ from oikko_email.saas.audit_store import ACTIONS, AuditStore
 from oikko_email.saas.credit_store import CreditStore, NoCredits
 from oikko_email.saas.health_store import HealthStore
 from oikko_email.saas.idempotency import idempotent_route
+from oikko_email.saas.learning_store import OutcomeStore, read_report
 from oikko_email.saas.limits_store import LimitReached, LimitStore
+from oikko_email.saas.outcomes import OutcomeFileError
 from oikko_email.saas.pacing_store import EgressStore
 from oikko_email.saas.result_filter import ResultFilter
 from oikko_email.saas.suppression_store import SuppressionStore, normalize
@@ -342,6 +344,37 @@ def create_services_router(
         )
         await run_in_threadpool(audit, "bounces_reported", "", added)
         return {"recorded": added, "ignored": len(body.emails) - len(normalized)}
+
+    @router.post("/outcomes", operation_id="reportOutcomes")
+    async def outcomes(
+        request: Request,
+        tenant: Tenant,
+        audit: Audit,
+        filename: Annotated[str, Query(max_length=255)] = "",
+        all_bounced: Annotated[
+            bool, Query(description="The file only lists bounced addresses")
+        ] = False,
+    ) -> dict:
+        """What happened to messages you sent: a file from the sending tool, or a JSON list of
+        events, with at least `email` and `event`. Bounced addresses become invalid here, and
+        people who unsubscribed or complained are blocked in this workspace."""
+        database()
+        content = bytes(await read_bounded_body(request, MAX_IMPORT))
+        try:
+            events = await run_in_threadpool(read_report, content, filename, all_bounced)
+        except (IngestError, OutcomeFileError) as error:
+            raise HTTPException(422, str(error)) from None
+        if not events:
+            raise HTTPException(422, "No bounces or deliveries were found in this file")
+        done = await run_in_threadpool(OutcomeStore(services.store, tenant).add, events)
+        await run_in_threadpool(audit, "send_results_added", "", done["addresses"])
+        return done
+
+    @router.get("/outcomes", operation_id="getOutcomes")
+    async def outcome_summary(tenant: Tenant) -> dict:
+        """Bounce rate per kind of answer, from the reports of this workspace."""
+        database()
+        return {"answers": await run_in_threadpool(OutcomeStore(services.store, tenant).summary)}
 
     def all_lookups(tenant: str, kind: str | None, filters: FilterIn, ids: list[str] | None):
         offset = 0

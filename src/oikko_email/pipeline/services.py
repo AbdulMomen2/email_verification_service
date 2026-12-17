@@ -52,6 +52,7 @@ class Services:
         self._routing = fixture_lookup if fixture else make_lookup()
         self._lookups = None
         self._estimator = None
+        self._measured: tuple[float, dict] | None = None
         self._untrusted: tuple[float, set[str]] | None = None
 
     def _make_pacer(self):
@@ -141,6 +142,7 @@ class Services:
         """Suppression, attempt history and canary trust, when there is a database."""
         if self.store is None:
             return {}
+        from oikko_email.saas.learning_store import ProviderDays
         from oikko_email.saas.suppression_store import SuppressionStore
         from oikko_email.saas.verification_store import AttemptStore
 
@@ -148,6 +150,8 @@ class Services:
             "suppressed": SuppressionStore(self.store, tenant).suppressed,
             "history": AttemptStore(self.store, tenant).record,
             "untrusted_providers": self.untrusted_providers,
+            "observe": ProviderDays(self.store).add,
+            "measured": self.measured,
         }
 
     def canaries(self):
@@ -168,10 +172,25 @@ class Services:
         with self._lock:
             if self._untrusted and monotonic() - self._untrusted[0] < max_age_s:
                 return self._untrusted[1]
+        from oikko_email.saas.learning_store import ProviderDays
+
         names = {row["provider"] for row in self.canaries().all() if not row["trusted"]}
+        names |= {drift.provider for drift in ProviderDays(self.store).drifted()}
         with self._lock:
             self._untrusted = (monotonic(), names)
         return names
+
+    def measured(self, score: int, max_age_s: float = 600) -> tuple[int, int] | None:
+        """(percent delivered, sends behind it) for accept-all scores like this one."""
+        with self._lock:
+            table = self._measured
+        if table is None or monotonic() - table[0] > max_age_s:
+            from oikko_email.saas.learning_store import measured_scores
+
+            table = (monotonic(), measured_scores(self.store))
+            with self._lock:
+                self._measured = table
+        return next((v for (low, high), v in table[1].items() if low <= score <= high), None)
 
     def refresh_trust(self) -> None:
         with self._lock:

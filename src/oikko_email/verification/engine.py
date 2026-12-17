@@ -220,6 +220,8 @@ class Verifier:
     - `catch_all_evidence(address)`: non-SMTP evidence for accept-all scoring (CA-2).
     - `untrusted_providers()`: providers whose canaries drifted (PROV-2).
     - `history(attempts)`: receives one dict per probed address (SMTP-6, RETRY-2).
+    - `observe(provider, probe, asked)`: receives every finished session.
+    - `measured(score)`: (percent delivered, sends behind it) for an accept-all score, or None.
     """
 
     def __init__(
@@ -237,6 +239,8 @@ class Verifier:
         dns_workers: int = 16,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         max_wait_s: float | None = None,
+        observe: Callable[[str, DomainProbe, int], None] | None = None,
+        measured: Callable[[int], tuple[int, int] | None] | None = None,
     ) -> None:
         """With `max_wait_s`, a turn further away than that is not waited for: the result
         carries `deferred_s`, and `domain_facts` raises `Deferred`."""
@@ -252,6 +256,8 @@ class Verifier:
         self.dns_workers = dns_workers
         self.now = now
         self.max_wait_s = max_wait_s
+        self.observe = observe
+        self.measured = measured
         self._routing_lock = threading.Lock()
         self._routing_cache: dict[str, RoutingEvidence | str | None] = {}
 
@@ -551,11 +557,28 @@ class Verifier:
                     domain, routing.routes, addresses, known_catch_all=known_catch_all
                 )
                 self._learn(domain, routing, provider, probe)
+                self._observed(provider, probe, checks)
                 if done:
                     done(probe)
         except CircuitOpen:
             return None
         return probe
+
+    def _observed(self, provider: Provider, probe: DomainProbe, asked: int) -> None:
+        if self.observe is None:
+            return
+        try:
+            self.observe(provider.name, probe, asked)
+        except Exception:  # statistics must never break verification
+            logger.exception("provider_statistics_failed")
+
+    def with_measured(self, score: int | None, reasons: list[str]) -> int | None:
+        """An accept-all score is an estimate until enough real sends back it."""
+        if score is None or not any(r.startswith("catch_all_score:") for r in reasons):
+            return score
+        found = self.measured(score) if self.measured else None
+        reasons.append(f"measured_on:{found[1]}" if found else "score_is_an_estimate")
+        return found[0] if found else score
 
     def _learn(
         self, domain: str, routing: RoutingEvidence, provider: Provider, probe: DomainProbe
@@ -658,10 +681,10 @@ class Verifier:
             Status.INVALID: Outcome.FAIL,
             Status.DO_NOT_MAIL: Outcome.FAIL,
         }.get(verdict.status, Outcome.WARN)
-        confidence = "" if verdict.confidence is None else f" · confidence {verdict.confidence}"
+        shown = "" if verdict.confidence is None else f" · confidence {verdict.confidence}"
         steps = (
             *item.steps,
-            Step("verdict", outcome, f"{verdict.status.value} ({verdict.sub_status}){confidence}"),
+            Step("verdict", outcome, f"{verdict.status.value} ({verdict.sub_status}){shown}"),
         )
         probe = item.probe
         reply = probe.replies.get(address.normalized) if probe and address.normalized else None
@@ -673,6 +696,7 @@ class Verifier:
             reasons.append("random_address_rejected")
         if item.provider:
             reasons.append(f"provider:{item.provider.name}")
+        confidence = self.with_measured(verdict.confidence, reasons)
         retry_after = first_delay_s(verdict.sub_status, known_greylister=item.greylister)
         if item.mailbox == MailboxEvidence.RATE_LIMITED:
             retry_after = int(settings.get("pacing.rate_limit_backoff_min") * 60)
@@ -684,7 +708,7 @@ class Verifier:
             mail_domain=address.domain,
             status=verdict.status,
             sub_status=verdict.sub_status,
-            confidence=verdict.confidence,
+            confidence=confidence,
             reasons=tuple(dict.fromkeys(reasons)),
             did_you_mean=facts.get("did_you_mean"),
             free_provider=facts.get("free_provider", False),

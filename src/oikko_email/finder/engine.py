@@ -53,6 +53,7 @@ GENERIC_WORDS = frozenset({"inc", "llc", "ltd", "corp", "company", "group", "the
 class EmailVerifier(Protocol):
     def verify_many(self, raws: Sequence[str]) -> list[VerifierResult]: ...
     def domain_facts(self, domain: str) -> DomainFacts: ...
+    def with_measured(self, score: int | None, reasons: list[str]) -> int | None: ...
 
 
 @dataclass(frozen=True)
@@ -428,6 +429,9 @@ class Finder:
             result = self._score_accept_all(
                 best, result, steps, _seen_lately(name, best.email, seen)
             )
+            reasons = [r for r in result.reasons if not r.startswith(("measured_on", "score_is"))]
+            confidence = self.verifier.with_measured(result.confidence, reasons)
+            result = replace(result, confidence=confidence, reasons=tuple(reasons))
         return _found(name, domain, best, result, [_tried(best, result)], steps)
 
     @staticmethod

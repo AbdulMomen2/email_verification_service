@@ -148,6 +148,7 @@ class SuppressionStore:
         normalized = [address for address in map(normalize, raw) if address]
         added = 0
         from oikko_email.saas.evidence_store import forget
+        from oikko_email.saas.learning_store import erase
 
         with self.store.connect() as connection:
             salt = self.salt(connection)
@@ -162,6 +163,7 @@ class SuppressionStore:
             )
             forget(connection, normalized)
             shared_answers.erase(connection, salt, normalized)
+            erase(connection, salt, normalized)
         return {
             "added": added,
             "already_present": len(set(normalized)) - added,
