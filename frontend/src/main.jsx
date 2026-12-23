@@ -1,25 +1,28 @@
-import { Component, StrictMode, useCallback, useEffect, useState } from "react";
+import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./lib/api.js";
-import { useRoute } from "./lib/router.js";
+import { isRootHash, parseRoute, useRoute } from "./lib/router.js";
 import Auth from "./pages/Auth.jsx";
-import CampaignDetail from "./pages/CampaignDetail.jsx";
-import Campaigns from "./pages/Campaigns.jsx";
-import Evidence from "./pages/Evidence.jsx";
-import Find from "./pages/Find.jsx";
-import Health from "./pages/Health.jsx";
-import Jobs from "./pages/Jobs.jsx";
-import ListDetail from "./pages/ListDetail.jsx";
-import Lists from "./pages/Lists.jsx";
-import Overview from "./pages/Overview.jsx";
-import RunDetail from "./pages/RunDetail.jsx";
-import Runs from "./pages/Runs.jsx";
-import Settings from "./pages/Settings.jsx";
-import Suppression from "./pages/Suppression.jsx";
-import Usage from "./pages/Usage.jsx";
-import Verify from "./pages/Verify.jsx";
+const CampaignDetail = lazy(() => import("./pages/CampaignDetail.jsx"));
+const Campaigns = lazy(() => import("./pages/Campaigns.jsx"));
+const Evidence = lazy(() => import("./pages/Evidence.jsx"));
+const Find = lazy(() => import("./pages/Find.jsx"));
+const Health = lazy(() => import("./pages/Health.jsx"));
+const Jobs = lazy(() => import("./pages/Jobs.jsx"));
+import Landing from "./pages/Landing.jsx";
+const ListDetail = lazy(() => import("./pages/ListDetail.jsx"));
+const Lists = lazy(() => import("./pages/Lists.jsx"));
+const Overview = lazy(() => import("./pages/Overview.jsx"));
+const RunDetail = lazy(() => import("./pages/RunDetail.jsx"));
+const Runs = lazy(() => import("./pages/Runs.jsx"));
+const Settings = lazy(() => import("./pages/Settings.jsx"));
+const Suppression = lazy(() => import("./pages/Suppression.jsx"));
+const Usage = lazy(() => import("./pages/Usage.jsx"));
+const Verify = lazy(() => import("./pages/Verify.jsx"));
+// The signed-in app loads only after sign-in, so the public page stays small.
+const Shell = lazy(() => import("./ui/Shell.jsx"));
+const ScrollPage = lazy(() => import("./ui/Shell.jsx").then(module => ({ default: module.ScrollPage })));
 import { Button, Empty, LinkButton, Loading, ToastProvider } from "./ui/kit.jsx";
-import Shell, { ScrollPage } from "./ui/Shell.jsx";
 import "./styles.css";
 
 const TITLES = {
@@ -76,13 +79,20 @@ function App() {
   const [dark, setDark] = useState(readTheme);
   const [features, setFeatures] = useState({ campaigns: false });
 
+  // Signed-out visitors at the root see the public page; any other address asks them to sign in.
+  const atRoot = isRootHash(window.location.hash);
+  const publicPage = user === null && atRoot && !expired;
+
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
+    document.documentElement.classList.toggle("dark", dark && !publicPage);
     document.querySelector("meta[name=theme-color]")?.setAttribute("content", dark ? "#151518" : "#ffffff");
     try { localStorage.setItem("oikko.theme", dark ? "dark" : "light"); } catch { /* storage is blocked */ }
-  }, [dark]);
+  }, [dark, publicPage]);
 
-  useEffect(() => { document.title = `${user ? TITLES[route.section] || "Not found" : "Sign in"} · Oikko`; }, [route.section, user]);
+  useEffect(() => {
+    if (publicPage) document.title = "Oikko · Find and verify work emails";
+    else document.title = `${user ? TITLES[route.section] || "Not found" : route.section === "signup" ? "Sign up" : "Sign in"} · Oikko`;
+  }, [route.section, user, publicPage]);
 
   const loadUser = useCallback(async () => {
     setFailed(null);
@@ -110,17 +120,25 @@ function App() {
       ? <div className="flex h-dvh items-center justify-center"><Empty title="Oikko isn’t responding" action={<Button variant="primary" onClick={loadUser}>Try again</Button>}>{failed.message}</Empty></div>
       : <div className="flex h-dvh items-center justify-center"><Loading label="Opening your workspace…" /></div>;
   }
-  if (user === null) return <Auth onSignedIn={loadUser} expired={expired} failed={failed} />;
+  if (publicPage) return <Landing />;
+  if (user === null) return <Auth key={route.section} onSignedIn={signedIn} expired={expired} failed={failed} signup={route.section === "signup"} email={route.query.email || ""} />;
+  async function signedIn() {
+    await loadUser();
+    // From the public page's sign-in and sign-up addresses, go on to the app.
+    if (["login", "signup"].includes(parseRoute(window.location.hash).section)) window.location.hash = "#/find";
+  }
   async function logout() {
     await api("/auth/logout", { method: "POST" });
     setExpired(false);
     setUser(null);
-    window.location.hash = "#/find";
+    window.location.hash = "#/";
   }
   return (
+    <Suspense fallback={<div className="flex h-dvh items-center justify-center"><Loading label="Opening your workspace…" /></div>}>
     <Shell user={user} features={features} section={route.section} openId={route.id} dark={dark} onTheme={() => setDark(value => !value)} onLogout={logout}>
-      <PageBoundary page={`${route.section}/${route.id}`}><Page route={route} user={user} onUser={loadUser} features={features} /></PageBoundary>
+      <PageBoundary page={`${route.section}/${route.id}`}><Suspense fallback={<Loading label="Loading…" />}><Page route={route} user={user} onUser={loadUser} features={features} /></Suspense></PageBoundary>
     </Shell>
+    </Suspense>
   );
 }
 

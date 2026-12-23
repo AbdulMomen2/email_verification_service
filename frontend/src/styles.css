@@ -114,3 +114,21 @@ dialog::backdrop {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Public landing page */
+.landing-word {
+  display: inline-block;
+  animation: landing-word-in 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes landing-word-in {
+  from { opacity: 0; transform: translateY(40%); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+
+
+/* The plain summary in index.html is for crawlers; the app replaces it as soon as it runs. */
+.app-route .seo-static {
+  display: none;
+}

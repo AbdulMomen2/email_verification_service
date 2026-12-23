@@ -4,7 +4,7 @@ import { countLines, guessEmailColumn, parseCsvPreview } from "./csv.js";
 import { ago, creditLevel, duration, percent, primaryReason, rate, reason } from "./format.js";
 import { errorMessage } from "./api.js";
 import { parseCompany, parseEmails } from "./input.js";
-import { parseRoute, withQuery } from "./router.js";
+import { isRootHash, parseRoute, withQuery } from "./router.js";
 
 test("csv preview handles quotes, CRLF and BOM", () => {
   const text = '﻿Company,"Official Business Email"\r\n"Acme, Inc",a@example.org\r\nB,"b@example.org"\r\n';
@@ -100,4 +100,10 @@ test("request failures read as sentences", () => {
   assert.equal(errorMessage(409, "The job is no longer running"), "The job is no longer running");
   assert.match(errorMessage(500, "Internal Server Error"), /failed on the server/);
   assert.match(errorMessage(418), /418/);
+});
+
+test("only the bare root shows the public page", () => {
+  for (const hash of ["", "#", "#/"]) assert.equal(isRootHash(hash), true, hash);
+  for (const hash of ["#/find", "#/login", "#/signup?email=a%40b.co", "#/verify"]) assert.equal(isRootHash(hash), false, hash);
+  assert.deepEqual(parseRoute("#/signup?email=a%40b.co").query, { email: "a@b.co" });
 });

@@ -8,6 +8,9 @@ export function parseRoute(hash) {
   return { section, id, tab, query: Object.fromEntries(new URLSearchParams(search)) };
 }
 
+// The site's root, where signed-out visitors see the public page.
+export const isRootHash = hash => ["", "#", "#/"].includes(hash || "");
+
 export function withQuery(hash, patch) {
   const [path, search = ""] = (hash || "#/find").split("?");
   const params = new URLSearchParams(search);

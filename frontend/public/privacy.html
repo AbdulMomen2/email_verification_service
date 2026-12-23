@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Privacy · Oikko</title>
+    <meta name="description" content="What Oikko stores, why, for how long, and how to have your data removed.">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="canonical" href="https://verify.oikkoai.com/privacy.html">
+    <style>
+      body { margin: 0; background: #fff; color: #1d1d21; font: 17px/1.6 ui-sans-serif, system-ui, "Segoe UI", sans-serif; }
+      main { max-width: 720px; margin: 0 auto; padding: 48px 20px 80px; }
+      a { color: #5a28c9; }
+      .home { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; color: inherit; text-decoration: none; font-size: 20px; }
+      h1 { font-size: clamp(32px, 6vw, 44px); line-height: 1.1; letter-spacing: -0.02em; margin: 40px 0 8px; font-weight: 600; }
+      h2 { font-size: 21px; margin: 36px 0 8px; font-weight: 600; }
+      .meta { color: #64646f; margin: 0 0 24px; }
+      ul { padding-left: 22px; } li { margin: 6px 0; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <a class="home" href="/"><svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#6a35e6"/><circle cx="16" cy="16" r="7" fill="none" stroke="#fff" stroke-width="4"/></svg>Oikko</a>
+      <h1>Privacy</h1>
+      <p class="meta">Last updated 24 December 2026. Questions or requests: <a href="mailto:oikkoai@gmail.com">oikkoai@gmail.com</a>.</p>
+
+      <p>Oikko finds and verifies work email addresses for its customers. This page says what Oikko stores, why, and for how long, both about customers and about the people whose addresses customers check.</p>
+
+      <h2>If you use Oikko</h2>
+      <ul>
+        <li><b>Your account:</b> your name, email address, workspace name and a hashed password. Oikko never stores your password itself.</li>
+        <li><b>Sign-in:</b> one cookie that keeps you signed in. It is needed for the app to work; Oikko uses no advertising or analytics cookies.</li>
+        <li><b>Your lists and results:</b> the files you upload and their results stay in your workspace and are not shown to other customers. List data is deleted 30 days after it was added.</li>
+        <li><b>Credits and activity:</b> credit use and a log of account activity, kept for 18 months.</li>
+      </ul>
+
+      <h2>If your address was checked</h2>
+      <ul>
+        <li>To verify an address, Oikko asks the mail server responsible for it whether the mailbox exists. <b>No email is sent to you.</b></li>
+        <li>To find an address, Oikko uses the name and company a customer provides, the company’s public email pattern and public web pages.</li>
+        <li>A mail server’s answer about an address may be reused for other customers so the same server is not asked again. It is stored under a keyed hash, not as the address in plain text. Records of checks are kept for up to 18 months.</li>
+      </ul>
+
+      <h2>Opting out and removal</h2>
+      <p>Email <a href="mailto:oikkoai@gmail.com">oikkoai@gmail.com</a> to have your address removed, or to have it never checked or returned again. Opt-outs are kept as a one-way hash, so Oikko can honour them without keeping your address in readable form. Customers can also block addresses for their own workspace.</p>
+
+      <h2>Where data is kept</h2>
+      <p>On a server rented from OVHcloud in Canada (Beauharnois, Quebec), with nightly backups kept for 14 days on the same server. Oikko does not sell personal data.</p>
+
+      <h2>Your rights</h2>
+      <p>You can ask for a copy of the data Oikko holds about you, ask for it to be corrected or deleted, or object to its use. Write to <a href="mailto:oikkoai@gmail.com">oikkoai@gmail.com</a>; you will get an answer within 30 days.</p>
+    </main>
+  </body>
+</html>

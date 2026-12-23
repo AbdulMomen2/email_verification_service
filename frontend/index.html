@@ -1,14 +1,47 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-    <meta name="theme-color" content="#151518">
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%236a35e6%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%277%27 fill=%27none%27 stroke=%27%23fff%27 stroke-width=%274%27/%3E%3C/svg%3E">
-    <title>Oikko</title>
+    <meta name="theme-color" content="#ffffff">
+    <script src="/theme.js"></script>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <title>Oikko · Find and verify work emails</title>
+    <meta name="description" content="Oikko finds a person’s work email and asks their mail server whether the mailbox exists, without sending an email. Upload a list, pay 1 credit per verified email.">
+    <link rel="canonical" href="https://verify.oikkoai.com/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Oikko">
+    <meta property="og:url" content="https://verify.oikkoai.com/">
+    <meta property="og:title" content="Oikko · Find and verify work emails">
+    <meta property="og:description" content="Upload a list, find missing emails and check every mailbox before you send. 100 free credits, no card needed.">
+    <meta property="og:image" content="https://verify.oikkoai.com/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Oikko · Find and verify work emails">
+    <meta name="twitter:description" content="Upload a list, find missing emails and check every mailbox before you send.">
+    <meta name="twitter:image" content="https://verify.oikkoai.com/og.png">
+    <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@graph": [
+        { "@type": "Organization", "name": "Oikko AI", "url": "https://verify.oikkoai.com/", "logo": "https://verify.oikkoai.com/favicon.svg" },
+        { "@type": "SoftwareApplication", "name": "Oikko", "applicationCategory": "BusinessApplication", "operatingSystem": "Web",
+          "url": "https://verify.oikkoai.com/",
+          "description": "Find a person's work email and check with their mail server that the mailbox exists, without sending an email. Bulk lists, REST API and an MCP server for AI agents.",
+          "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD", "description": "100 free credits; 1 credit per verified email" } }
+      ]
+    }
+    </script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <main class="seo-static mx-auto max-w-3xl px-5 pt-24 text-center">
+        <h1 class="text-5xl font-semibold tracking-tight">Emails you can send to</h1>
+        <p class="mt-6 text-lg">Oikko finds a person’s work email and asks their mail server whether the mailbox exists, before you send. Upload a list, use the REST API, or connect your AI agent through MCP. No email is ever sent. 100 free credits, then 1 credit per verified email.</p>
+        <p class="mt-6"><a href="/#/signup">Sign up</a> · <a href="/#/login">Log in</a></p>
+      </main>
+    </div>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

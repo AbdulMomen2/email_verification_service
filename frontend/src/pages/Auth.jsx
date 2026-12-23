@@ -3,6 +3,8 @@ import { useState } from "react";
 import { api } from "../lib/api.js";
 import { Button, ErrorNote, Field, IconButton, Input } from "../ui/kit.jsx";
 
+const CONTACT = "oikkoai@gmail.com";
+
 function check(form, signup) {
   const errors = {};
   if (signup && !form.name.trim()) errors.name = "Enter your name";
@@ -13,9 +15,9 @@ function check(form, signup) {
   return errors;
 }
 
-export default function Auth({ onSignedIn, expired, failed }) {
-  const [signup, setSignup] = useState(false);
-  const [form, setForm] = useState({ name: "", workspace: "", email: "", password: "" });
+export default function Auth({ onSignedIn, expired, failed, signup: startWithSignup = false, email: startEmail = "" }) {
+  const [signup, setSignup] = useState(startWithSignup);
+  const [form, setForm] = useState({ name: "", workspace: "", email: startEmail, password: "" });
   const [visible, setVisible] = useState(false);
   const [errors, setErrors] = useState({});
   const [error, setError] = useState(null);
@@ -47,7 +49,7 @@ export default function Auth({ onSignedIn, expired, failed }) {
   }
 
   return (
-    <main className="flex min-h-dvh items-center justify-center bg-panel px-4 py-10">
+    <main className="flex min-h-dvh flex-col items-center justify-center gap-4 bg-panel px-4 py-10">
       <form onSubmit={submit} noValidate className="w-full max-w-sm space-y-4 rounded-xl border border-line bg-canvas p-6">
         <div className="flex items-center gap-2.5">
           <span className="flex size-8 items-center justify-center rounded-lg bg-brand-600 font-bold text-white" aria-hidden="true">O</span>
@@ -70,12 +72,14 @@ export default function Auth({ onSignedIn, expired, failed }) {
           )}
         </Field>
         <ErrorNote error={error || failed} />
+        {signup && error?.status === 403 && <p className="text-sm text-muted">Oikko is invite-only for now. Email <a className="font-medium text-link hover:underline" href={`mailto:${CONTACT}?subject=Oikko%20access`}>{CONTACT}</a> from this address and we’ll invite you.</p>}
         <Button type="submit" variant="primary" busy={busy} className="w-full">{signup ? "Create workspace" : "Sign in"}</Button>
         <p className="text-center text-sm text-muted">
           {signup ? "Already have an account?" : "No account yet?"}{" "}
           <button type="button" className="font-medium text-link hover:underline" onClick={() => { setSignup(!signup); setError(null); setErrors({}); }}>{signup ? "Sign in" : "Create a workspace"}</button>
         </p>
       </form>
+      <a href="#/" className="text-sm text-muted hover:text-ink hover:underline">Back to the Oikko home page</a>
     </main>
   );
 }
