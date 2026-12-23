@@ -148,6 +148,7 @@ class JobStore:
         from oikko_email.jobs.workspace_access import MIGRATION as ACCESS_MIGRATION
         from oikko_email.pipeline.estimate import MIGRATION as RATE_MIGRATION
         from oikko_email.pipeline.queue import MIGRATION as QUEUE_MIGRATION
+        from oikko_email.saas.access_requests import MIGRATION as REQUEST_MIGRATION
         from oikko_email.saas.audit_store import MIGRATION as AUDIT_MIGRATION
         from oikko_email.saas.credit_store import MIGRATION as CREDIT_MIGRATION
         from oikko_email.saas.evidence_store import MIGRATION as EVIDENCE_MIGRATION
@@ -196,6 +197,7 @@ class JobStore:
             connection.execute(EVIDENCE_MIGRATION)
             connection.execute(HEALTH_MIGRATION)
             connection.execute(AUDIT_MIGRATION)
+            connection.execute(REQUEST_MIGRATION)
             ensure_partitions(connection)
 
     def local_workspace_exists(self) -> bool:

@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, BookOpen, Check, Maximize2, Minimize2, RotateCcw, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { focusRequest } from "../lib/access.js";
 
 // An interactive demo made of real screens of the Oikko app (a sandbox workspace with a
 // 304-row list of fictional leads, checked by the real pipeline against simulated mail
@@ -125,7 +126,7 @@ export default function ProductDemo() {
               <p className="mt-2 text-sm text-slate-600">Invite-only for now: ask for access and get 100 free credits.</p>
               <div className="mt-6 flex justify-center gap-2">
                 <button type="button" onClick={() => { setFinished(false); setIndex(0); }} className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50"><RotateCcw className="size-4" />Watch again</button>
-                <a href="mailto:oikkoai@gmail.com?subject=Oikko%20access" className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">Request access</a>
+                <button type="button" onClick={async () => { setFinished(false); if (document.fullscreenElement) await document.exitFullscreen(); focusRequest(); }} className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">Request access</button>
               </div>
             </div>
           </div>

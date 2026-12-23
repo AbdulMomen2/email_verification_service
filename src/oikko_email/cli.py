@@ -106,6 +106,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     credits.add_argument("account", help="Email of an account in the workspace, or its tenant id.")
     credits.add_argument("amount", nargs="?", type=int, help="Negative to take credits back.")
     credits.add_argument("--note", default="", help="Shown to the client in the history.")
+    requests = commands.add_parser(
+        "requests", help="Requests from the website: invitations and privacy questions."
+    )
+    requests.add_argument("action", choices=("list", "done"), nargs="?", default="list")
+    requests.add_argument("id", nargs="?", type=int, help="With done: the request handled.")
     limits = commands.add_parser("limits", help="Show or change what a workspace may use.")
     limits.add_argument("action", choices=("show", "set", "release"), help="release: let lists"
                         " stopped for quality go on")  # fmt: skip
@@ -213,6 +218,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _suppression(args)
         elif args.command == "credits":
             return _credits(args)
+        elif args.command == "requests":
+            return _requests(args)
         elif args.command == "load-test":
             return _load_test(args)
         elif args.command == "report":
@@ -333,6 +340,23 @@ def _credits(args) -> int:
             raise ValueError("Give the number of credits to add")
         credits.grant(args.amount, args.note)
     print(json.dumps(credits.balance()))
+    return 0
+
+
+def _requests(args) -> int:
+    from oikko_email.saas.access_requests import AccessRequests
+
+    requests = AccessRequests(_job_store())
+    if args.action == "done":
+        if args.id is None:
+            raise ValueError("Give the id of the request that was handled")
+        if not requests.done(args.id):
+            raise ValueError(f"No request {args.id}")
+        print(f"Request {args.id} removed")
+        return 0
+    for item in requests.open():
+        note = f"  {item['note']}" if item["note"] else ""
+        print(f"{item['id']}\t{item['at'][:16]}\t{item['kind']}\t{item['email']}{note}")
     return 0
 
 

@@ -1,14 +1,15 @@
-import { ArrowUpRight, Bot, Braces, Check, ChevronRight, FileSpreadsheet, MailCheck, Menu, Search, Send, ShieldCheck, Sparkles, Terminal, Upload, X } from "lucide-react";
+import { BadgeCheck, Bot, Braces, BriefcaseBusiness, Check, CircleDollarSign, CirclePlay, FileSpreadsheet, Lock, MailCheck, Menu, MessageCircleQuestionMark, Search, Send, ShieldCheck, Sparkles, Terminal, Upload, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { AskBox, AskLauncher } from "../ui/AskOikko.jsx";
 import { Brand } from "../ui/brands.jsx";
 import ProductDemo from "../ui/ProductDemo.jsx";
+import RequestForm from "../ui/RequestForm.jsx";
+import { focusRequest } from "../lib/access.js";
 
 // The public page at the site's root for visitors who are not signed in. Every picture is
 // a real screen of the Oikko app (a sandbox workspace with fictional leads). Nothing here
 // claims customers, quotes or usage figures that do not exist.
 
-export const CONTACT = "oikkoai@gmail.com";
-const ACCESS = `mailto:${CONTACT}?subject=Oikko%20access`;
 
 const WORDS = ["work emails", "sales leads", "founders", "your whole list"];
 const scrollTo = id => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -22,9 +23,11 @@ function Logo({ light = false }) {
   );
 }
 
+const askOpen = () => window.dispatchEvent(new Event("oikko:ask"));
+
 function Header() {
   const [open, setOpen] = useState(false);
-  const nav = [["demo", "Demo"], ["steps", "How it works"], ["agents", "AI agents"], ["pricing", "Pricing"], ["faq", "FAQ"]];
+  const nav = [["demo", "Demo"], ["steps", "How it works"], ["agents", "AI agents"], ["pricing", "Pricing"]];
   return (
     <header className="sticky top-0 z-30 border-b border-slate-200/70 bg-white/85 backdrop-blur">
       <div className="mx-auto flex h-16 max-w-[1240px] items-center justify-between px-5">
@@ -33,8 +36,9 @@ function Header() {
           {nav.map(([id, label]) => <button key={id} type="button" onClick={() => scrollTo(id)} className="rounded-lg px-3 py-2 text-[15px] font-medium text-slate-800 hover:bg-slate-100">{label}</button>)}
         </nav>
         <div className="hidden items-center gap-1 md:flex">
+          <button type="button" onClick={askOpen} className="flex items-center gap-1.5 rounded-lg px-3 py-2 text-[15px] font-medium text-slate-800 hover:bg-slate-100"><MessageCircleQuestionMark className="size-4" aria-hidden="true" />Ask</button>
           <a href="#/login" className="rounded-lg px-3 py-2 text-[15px] font-medium text-slate-800 hover:bg-slate-100">Log in</a>
-          <a href="#/signup" className="rounded-lg px-3 py-2 text-[15px] font-semibold text-slate-900 ring-1 ring-inset ring-slate-300 hover:bg-slate-50">Sign up</a>
+          <button type="button" onClick={focusRequest} className="ml-1 rounded-lg bg-slate-950 px-3.5 py-2 text-[15px] font-semibold text-white hover:bg-slate-800">Request access</button>
         </div>
         <button type="button" className="rounded-lg p-2 text-slate-800 md:hidden" aria-label={open ? "Close menu" : "Open menu"} aria-expanded={open} onClick={() => setOpen(!open)}>
           {open ? <X className="size-6" /> : <Menu className="size-6" />}
@@ -43,9 +47,10 @@ function Header() {
       {open && (
         <div className="border-t border-slate-200 bg-white px-5 pb-5 md:hidden">
           {nav.map(([id, label]) => <button key={id} type="button" onClick={() => { setOpen(false); scrollTo(id); }} className="block w-full py-3 text-left text-base font-medium text-slate-800">{label}</button>)}
+          <button type="button" onClick={() => { setOpen(false); askOpen(); }} className="block w-full py-3 text-left text-base font-medium text-slate-800">Ask a question</button>
           <div className="mt-2 flex gap-2">
             <a href="#/login" className="flex-1 rounded-lg border border-slate-300 py-2.5 text-center font-semibold text-slate-900">Log in</a>
-            <a href="#/signup" className="flex-1 rounded-lg bg-slate-900 py-2.5 text-center font-semibold text-white">Sign up</a>
+            <button type="button" onClick={() => { setOpen(false); focusRequest(); }} className="flex-1 rounded-lg bg-slate-950 py-2.5 text-center font-semibold text-white">Request access</button>
           </div>
         </div>
       )}
@@ -71,29 +76,17 @@ function RotatingWord() {
 }
 
 // Accounts are by invitation for now: the box asks for access instead of opening a sign-up
-// that would refuse the visitor.
+// that would refuse the visitor. The request is stored on the server.
 function EmailStart() {
-  const [email, setEmail] = useState("");
-  const [sent, setSent] = useState(false);
-  function submit(event) {
-    event.preventDefault();
-    const body = encodeURIComponent(`Please invite ${email.trim()} to Oikko.`);
-    window.location.href = `${ACCESS}&body=${body}`;
-    setSent(true);
-  }
-  return (
-    <>
-      <form onSubmit={submit} className="mx-auto mt-8 flex w-full max-w-[520px] items-center gap-2 rounded-xl border border-slate-400 bg-white p-1.5 focus-within:border-slate-700">
-        <label htmlFor="landing-email" className="sr-only">Work email</label>
-        <input id="landing-email" name="email" type="email" required autoComplete="email" spellCheck={false} placeholder="Work email…" value={email} onChange={event => setEmail(event.target.value)} className="min-w-0 flex-1 bg-transparent px-3 py-2.5 text-base text-slate-900 outline-none placeholder:text-slate-500" />
-        <button type="submit" className="shrink-0 rounded-[10px] bg-slate-950 px-5 py-2.5 text-[15px] font-semibold text-white hover:bg-slate-800">Request access</button>
-      </form>
-      <p className="mt-3 text-sm text-slate-500" aria-live="polite">
-        {sent ? <>Your email app should open. If it doesn’t, write to <a href={ACCESS} className="font-medium text-slate-800 underline">{CONTACT}</a>.</> : <>Invite-only while we open up. 100 free credits once you’re in. No email is ever sent while checking.</>}
-      </p>
-    </>
-  );
+  return <RequestForm id="landing-email" hint="Invite-only while we open up. 100 free credits once you’re in. No email is ever sent while checking." />;
 }
+
+const TRUST = [
+  [MailCheck, "No email is ever sent", "Oikko asks the mail server and hangs up, so nobody receives anything."],
+  [CircleDollarSign, "Pay only for verified", "Unknown, invalid and failed checks are free. So are repeats within 30 days."],
+  [BadgeCheck, "Proof with every answer", "Server reply, provider and pattern, never a bare guess."],
+  [Lock, "Your lists stay yours", "Kept in your workspace, deleted after 30 days, never sold."],
+];
 
 function Hero() {
   return (
@@ -104,9 +97,15 @@ function Hero() {
           Find and verify <RotatingWord /> from a list, the API or your AI agent.
         </p>
         <EmailStart />
+        <button type="button" onClick={() => scrollTo("demo")} className="mt-2 inline-flex items-center gap-1.5 rounded-lg px-3 py-2 text-[15px] font-medium text-slate-800 hover:bg-slate-100"><CirclePlay className="size-4" aria-hidden="true" />See the 1-minute demo</button>
       </div>
       <div id="demo" className="mx-auto mt-14 max-w-[1240px] scroll-mt-24"><ProductDemo /></div>
       <p className="mt-4 text-center text-sm text-slate-500">Real Oikko screens. The 304 leads and their companies are fictional.</p>
+      <ul className="mx-auto mt-14 grid max-w-[1240px] gap-px overflow-hidden rounded-2xl border border-slate-200 bg-slate-200 sm:grid-cols-2 lg:grid-cols-4">
+        {TRUST.map(([Icon, title, text]) => (
+          <li key={title} className="bg-white p-5"><Icon className="size-5 text-brand-600" aria-hidden="true" /><p className="mt-3 font-semibold text-slate-950">{title}</p><p className="mt-1 text-sm text-slate-600">{text}</p></li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -246,6 +245,32 @@ function StepGrid() {
   );
 }
 
+const AUDIENCE = [
+  [Users, "Sales teams", "Verify the list before a campaign, so bounces don’t burn your domains and sender score."],
+  [BriefcaseBusiness, "Agencies", "Run every client’s list in its own upload, with the client’s columns kept and a reason for each answer."],
+  [Sparkles, "Founders", "Find the right person’s email from a name and a company, without guessing formats."],
+  [Bot, "AI agents and automations", "Let Claude, Cursor, Meta Muse or n8n find and verify emails as one step of a larger job."],
+];
+
+function Audience() {
+  return (
+    <section className="px-5 pb-20 sm:pb-24">
+      <div className="mx-auto max-w-[1240px]">
+        <h2 className="text-balance text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-slate-950">Built for people who send cold email</h2>
+        <div className="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-4">
+          {AUDIENCE.map(([Icon, title, text]) => (
+            <div key={title} className="border-t border-slate-900 pt-5">
+              <Icon className="size-5 text-slate-900" aria-hidden="true" />
+              <h3 className="mt-4 text-lg font-semibold text-slate-950">{title}</h3>
+              <p className="mt-2 leading-relaxed text-slate-600">{text}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 const FEATURES = [
   { shot: "results", w: 2136, h: 1120, title: "A 304-row list, checked in about 90 seconds", text: "Upload once. Oikko verifies the emails you have, finds the missing ones and sorts every row into safe to send, risky, don’t send or still waiting.", points: ["Live progress and finish time", "Duplicates removed before you pay", "Your own columns kept in the export"] },
   { shot: "proof", w: 840, h: 1060, narrow: true, title: "Every answer shows its proof", text: "Open any row to see the mail server’s reply, the pattern it matched and each check that ran. A wrong address in your file is replaced with the right one, and says so.", points: ["Server reply, provider and pattern", "Never called invalid without proof", "Accept-all servers scored, not guessed"] },
@@ -277,6 +302,7 @@ const CLIENTS = [
   { id: "claude", label: "Claude", brand: "claude", kind: "Settings → Connectors → Add custom connector", code: "URL:             https://verify.oikkoai.com/mcp/\nRequest header:  Authorization: Bearer YOUR_OIKKO_API_KEY" },
   { id: "cursor", label: "Cursor", brand: "cursor", kind: "~/.cursor/mcp.json", code: '{\n  "mcpServers": {\n    "oikko": {\n      "url": "https://verify.oikkoai.com/mcp/",\n      "headers": { "Authorization": "Bearer YOUR_OIKKO_API_KEY" }\n    }\n  }\n}' },
   { id: "windsurf", label: "Windsurf", brand: "windsurf", kind: "~/.codeium/windsurf/mcp_config.json", code: '{\n  "mcpServers": {\n    "oikko": {\n      "serverUrl": "https://verify.oikkoai.com/mcp/",\n      "headers": { "Authorization": "Bearer YOUR_OIKKO_API_KEY" }\n    }\n  }\n}' },
+  { id: "muse", label: "Meta Muse", brand: "meta", kind: "In a Muse chat", code: "Add a custom connector for the MCP server at\nhttps://verify.oikkoai.com/mcp/\nIt authenticates with the header\nAuthorization: Bearer <my key>\n\nThen: enter the key in Muse’s secure prompt (never in the chat),\nand save the connector as a skill so every chat can use it." },
   { id: "gemini", label: "Gemini CLI", brand: "gemini", kind: "~/.gemini/settings.json", code: '{\n  "mcpServers": {\n    "oikko": {\n      "httpUrl": "https://verify.oikkoai.com/mcp/",\n      "headers": { "Authorization": "Bearer YOUR_OIKKO_API_KEY" }\n    }\n  }\n}' },
 ];
 
@@ -334,34 +360,19 @@ function Pricing() {
           ))}
         </dl>
         <p className="mt-6 text-center text-sm text-slate-500">Credit packages for larger lists. Checking the same email again within 30 days is free.</p>
+        <p className="mt-6 text-center"><button type="button" onClick={focusRequest} className="inline-flex rounded-xl bg-slate-950 px-5 py-3 font-semibold text-white hover:bg-slate-800">Request access</button></p>
       </div>
     </section>
   );
 }
 
-const FAQ = [
-  ["Do you send an email to check an address?", "No. Oikko connects to the company’s mail server, asks whether the mailbox exists and disconnects before anything is sent. The person never receives anything."],
-  ["What does a credit buy?", "1 credit for each email that comes back valid. Risky, unknown and invalid answers, and checks that fail, cost nothing. Checking the same email again within 30 days is free."],
-  ["Why do some results say accept-all or unknown?", "Some mail servers say yes to every address, so no server can prove one exists; Oikko scores those by other evidence. Unknown means the server gave no clear answer yet, for example a slow or busy server. Oikko never calls an address invalid without proof."],
-  ["Which files can I upload?", "CSV, TSV, Excel (.xlsx) and JSON, up to 64 MB. Name, company, website and email columns are detected, and your own columns are kept in the export."],
-  ["How long does a list take?", "Oikko shows an estimate before you start and a live finish time while it runs. Mail servers set the pace, so a large list at one company takes longer than a mixed list."],
-  ["Can my AI agent use it?", "Yes. Oikko is an MCP server for Claude, Cursor, Windsurf, Gemini CLI, n8n and other MCP clients, with an API key per workspace. There is also a REST API."],
-  ["What happens to my lists?", "They stay in your workspace and are not shared with other customers. A mail server’s yes or no about an address may be reused to save checks, stored under a keyed hash."],
-];
-
-function Faq() {
+function Questions() {
   return (
     <section id="faq" className="scroll-mt-20 px-5 py-20 sm:py-24">
-      <div className="mx-auto max-w-3xl">
-        <h2 className="text-center text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-slate-950">Questions</h2>
-        <div className="mt-10 divide-y divide-slate-200 border-y border-slate-200">
-          {FAQ.map(([question, answer]) => (
-            <details key={question} className="group py-5">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 text-left text-[17px] font-medium text-slate-900">{question}<ChevronRight className="size-4 shrink-0 text-slate-400 transition-transform group-open:rotate-90" aria-hidden="true" /></summary>
-              <p className="mt-3 leading-relaxed text-slate-600">{answer}</p>
-            </details>
-          ))}
-        </div>
+      <div className="mx-auto max-w-[1240px]">
+        <h2 className="text-balance text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-slate-950">Ask Oikko</h2>
+        <p className="mt-4 max-w-2xl text-lg text-slate-600">The questions people ask before they start, each answered with the screen or rule behind it. Anything else goes to a person.</p>
+        <div className="mt-10"><AskBox /></div>
       </div>
     </section>
   );
@@ -374,7 +385,7 @@ function FinalCall() {
         <h2 className="text-balance text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-white">Send to people who exist</h2>
         <p className="mt-3 text-lg text-slate-300">Invite-only for now. 100 free credits once you’re in.</p>
         <div className="mt-8 flex justify-center gap-3">
-          <a href={ACCESS} className="inline-flex items-center gap-1.5 rounded-xl bg-white px-6 py-3 font-semibold text-slate-950 hover:bg-slate-100">Request access <ArrowUpRight className="size-4" aria-hidden="true" /></a>
+          <button type="button" onClick={focusRequest} className="inline-flex items-center gap-1.5 rounded-xl bg-white px-6 py-3 font-semibold text-slate-950 hover:bg-slate-100">Request access</button>
           <a href="#/login" className="rounded-xl px-6 py-3 font-semibold text-white ring-1 ring-inset ring-white/30 hover:bg-white/10">Log in</a>
         </div>
       </div>
@@ -383,18 +394,32 @@ function FinalCall() {
 }
 
 function Footer() {
-  const links = [["Demo", "demo"], ["How it works", "steps"], ["AI agents", "agents"], ["Pricing", "pricing"], ["FAQ", "faq"]];
+  const columns = [
+    ["Product", [["Find emails", () => scrollTo("steps")], ["Verify emails", () => scrollTo("steps")], ["Bulk lists", () => scrollTo("demo")], ["Pricing", () => scrollTo("pricing")]]],
+    ["Connect", [["MCP server", () => scrollTo("agents")], ["Claude and Cursor", () => scrollTo("agents")], ["Meta Muse", () => scrollTo("agents")], ["REST API", () => scrollTo("agents")]]],
+    ["Help", [["Ask a question", askOpen], ["Common questions", () => scrollTo("faq")], ["Privacy", "/privacy.html"], ["Log in", "#/login"]]],
+  ];
   return (
-    <footer className="border-t border-slate-200 px-5 py-10">
-      <div className="mx-auto flex max-w-[1240px] flex-wrap items-center justify-between gap-6">
-        <Logo />
-        <nav className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-600" aria-label="Footer">
-          {links.map(([label, id]) => <button key={id} type="button" onClick={() => scrollTo(id)} className="hover:text-slate-950">{label}</button>)}
-          <a href="#/login" className="hover:text-slate-950">Log in</a>
-          <a href="#/signup" className="hover:text-slate-950">Sign up</a>
-        </nav>
-        <p className="w-full text-sm text-slate-500 sm:w-auto">© {new Date().getFullYear()} Oikko AI · <a href={`mailto:${CONTACT}`} className="hover:text-slate-950">{CONTACT}</a> · <a href="/privacy.html" className="hover:text-slate-950">Privacy</a></p>
+    <footer className="border-t border-slate-200 bg-slate-50 px-5 pb-10 pt-14">
+      <div className="mx-auto grid max-w-[1240px] gap-10 md:grid-cols-[minmax(0,1.4fr)_repeat(3,minmax(0,1fr))]">
+        <div>
+          <Logo />
+          <p className="mt-4 max-w-xs text-sm leading-relaxed text-slate-600">Find and verify work emails from a list, the API or your AI agent, without sending a single one.</p>
+        </div>
+        {columns.map(([title, links]) => (
+          <div key={title}>
+            <h2 className="text-sm font-semibold text-slate-950">{title}</h2>
+            <ul className="mt-4 space-y-3 text-sm text-slate-600">
+              {links.map(([label, target]) => (
+                <li key={label}>{typeof target === "string"
+                  ? <a href={target} className="hover:text-slate-950">{label}</a>
+                  : <button type="button" onClick={target} className="hover:text-slate-950">{label}</button>}</li>
+              ))}
+            </ul>
+          </div>
+        ))}
       </div>
+      <p className="mx-auto mt-12 max-w-[1240px] border-t border-slate-200 pt-6 text-sm text-slate-500">© {new Date().getFullYear()} Oikko AI. Mailbox checks run from probe.oikkoaigrowth.com and never deliver a message.</p>
     </footer>
   );
 }
@@ -407,13 +432,15 @@ export default function Landing() {
       <main id="landing-main" tabIndex={-1} className="focus:outline-none">
         <Hero />
         <StepGrid />
+        <Audience />
         <Features />
         <Agents />
         <Pricing />
-        <Faq />
+        <Questions />
         <FinalCall />
       </main>
       <Footer />
+      <AskLauncher />
     </div>
   );
 }

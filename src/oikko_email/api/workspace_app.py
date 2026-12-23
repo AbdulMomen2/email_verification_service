@@ -19,6 +19,7 @@ from oikko_email.api.request_body import read_bounded_body
 from oikko_email.features import campaigns_enabled
 from oikko_email.jobs.store import JobStore, QueueFull
 from oikko_email.lists.report import safe_cell
+from oikko_email.saas.access_requests import AccessRequests, TooManyRequests
 from oikko_email.saas.audit_store import AuditStore
 from oikko_email.saas.auth import MIN_PASSWORD, Accounts, EmailTaken
 from oikko_email.saas.outcomes import OutcomeFileError
@@ -37,6 +38,13 @@ class Signup(BaseModel):
     email: str = Field(max_length=254)
     password: str = Field(min_length=MIN_PASSWORD, max_length=256)
     workspace: str = Field(min_length=1, max_length=120)
+
+
+class AccessRequestIn(BaseModel):
+    kind: Literal["access", "question", "privacy"] = "access"
+    email: str = Field(max_length=254)
+    note: str = Field(default="", max_length=2000)
+    website: str = Field(default="", max_length=200)  # left empty by people, filled by bots
 
 
 class Login(BaseModel):
@@ -235,6 +243,21 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
             response,
             accounts.start_session(created["user_id"], created["workspace_id"]),
         )
+        return {"ok": True}
+
+    @router.post("/auth/request-access", status_code=201, dependencies=[Depends(client_guard)])
+    def request_access(body: AccessRequestIn, request: Request) -> dict:
+        """Public: ask to be invited, ask a question, or ask about your own data."""
+        address = inspect_address(body.email.strip())
+        if address.normalized is None:
+            raise HTTPException(422, "Enter a valid email address")
+        throttle(f"request:{request.client.host if request.client else ''}")
+        if body.website:
+            return {"ok": True}
+        try:
+            AccessRequests(jobs).add(body.kind, body.email, body.note)
+        except TooManyRequests:
+            raise HTTPException(503, "Requests are paused. Try again later.") from None
         return {"ok": True}
 
     @router.post("/auth/login", dependencies=[Depends(client_guard)])

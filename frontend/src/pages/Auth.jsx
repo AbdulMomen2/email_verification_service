@@ -2,8 +2,8 @@ import { Eye, EyeOff } from "lucide-react";
 import { useState } from "react";
 import { api } from "../lib/api.js";
 import { Button, ErrorNote, Field, IconButton, Input } from "../ui/kit.jsx";
+import { sendRequest } from "../lib/access.js";
 
-const CONTACT = "oikkoai@gmail.com";
 
 function check(form, signup) {
   const errors = {};
@@ -22,6 +22,17 @@ export default function Auth({ onSignedIn, expired, failed, signup: startWithSig
   const [errors, setErrors] = useState({});
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [asked, setAsked] = useState("");
+  const [askError, setAskError] = useState("");
+  async function askInvite() {
+    setAskError("");
+    try {
+      await sendRequest({ email: form.email, note: `Tried to sign up for ${form.workspace.trim()}` });
+      setAsked(form.email.trim());
+    } catch (failure) {
+      setAskError(failure.message);
+    }
+  }
   const bind = key => ({
     name: key, value: form[key], "aria-invalid": Boolean(errors[key]),
     onChange: event => { setForm({ ...form, [key]: event.target.value }); setErrors({ ...errors, [key]: undefined }); },
@@ -72,7 +83,11 @@ export default function Auth({ onSignedIn, expired, failed, signup: startWithSig
           )}
         </Field>
         <ErrorNote error={error || failed} />
-        {signup && error?.status === 403 && <p className="text-sm text-muted">Oikko is invite-only for now. Email <a className="font-medium text-link hover:underline" href={`mailto:${CONTACT}?subject=Oikko%20access`}>{CONTACT}</a> from this address and we’ll invite you.</p>}
+        {signup && error?.status === 403 && (asked === form.email.trim()
+          ? <p role="status" className="text-sm text-muted">Request sent. We’ll write to <span className="break-all">{asked}</span> when you’re invited.</p>
+          : <p className="text-sm text-muted">Oikko is invite-only for now.{" "}
+              <button type="button" className="font-medium text-link hover:underline" onClick={askInvite}>Request an invite for this address</button>
+              {askError && <span className="mt-1 block text-rose-700 dark:text-rose-300" role="alert">{askError}</span>}</p>)}
         <Button type="submit" variant="primary" busy={busy} className="w-full">{signup ? "Create workspace" : "Sign in"}</Button>
         <p className="text-center text-sm text-muted">
           {signup ? "Already have an account?" : "No account yet?"}{" "}

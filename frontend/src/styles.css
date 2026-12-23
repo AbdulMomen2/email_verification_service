@@ -132,3 +132,8 @@ dialog::backdrop {
 .app-route .seo-static {
   display: none;
 }
+
+/* A field inside a box that shows its own focus ring. */
+.ring-inside:focus-visible {
+  outline: none;
+}

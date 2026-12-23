@@ -107,3 +107,20 @@ test("only the bare root shows the public page", () => {
   for (const hash of ["#/find", "#/login", "#/signup?email=a%40b.co", "#/verify"]) assert.equal(isRootHash(hash), false, hash);
   assert.deepEqual(parseRoute("#/signup?email=a%40b.co").query, { email: "a@b.co" });
 });
+
+test("questions find the answer people mean", async () => {
+  const { bestMatch } = await import("./ask.js");
+  const questions = [
+    { id: "send", q: "Do you send an email to check an address?", keys: "send sent email message spam bounce reputation smtp" },
+    { id: "cost", q: "What does it cost?", keys: "cost costs price pricing expensive credit credits pay free plan" },
+    { id: "speed", q: "How long does a list take?", keys: "long time fast speed minutes progress" },
+    { id: "muse", q: "How do I connect Meta Muse?", keys: "muse meta connector custom skill" },
+  ];
+  assert.equal(bestMatch(questions, "how much does it cost?")?.id, "cost");
+  assert.equal(bestMatch(questions, "Is it expensive")?.id, "cost");
+  assert.equal(bestMatch(questions, "will my prospects get spam from you")?.id, "send");
+  assert.equal(bestMatch(questions, "how many minutes for 5000 rows")?.id, "speed");
+  assert.equal(bestMatch(questions, "connect with muse ai")?.id, "muse");
+  assert.equal(bestMatch(questions, "how do I")?.id, undefined);
+  assert.equal(bestMatch(questions, "weather in Paris"), null);
+});
