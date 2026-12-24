@@ -15,6 +15,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from oikko_email.api.admin import create_admin_router
 from oikko_email.api.request_body import read_bounded_body
 from oikko_email.features import campaigns_enabled
 from oikko_email.jobs.store import JobStore, QueueFull
@@ -22,6 +23,7 @@ from oikko_email.lists.report import safe_cell
 from oikko_email.saas.access_requests import AccessRequests, TooManyRequests
 from oikko_email.saas.audit_store import AuditStore
 from oikko_email.saas.auth import MIN_PASSWORD, Accounts, EmailTaken
+from oikko_email.saas.operator_store import OperatorStore, is_superadmin
 from oikko_email.saas.outcomes import OutcomeFileError
 from oikko_email.saas.store import AppStore, Conflict, NotFound, profiles
 from oikko_email.saas.vendors import SOURCES, EvidenceFileError
@@ -197,6 +199,7 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         return user
 
     User = Annotated[dict, Depends(identity)]
+    router.include_router(create_admin_router(jobs, identity, services))
 
     def record(user: dict, action: str, target: str = "", count: int | None = None) -> None:
         AuditStore(jobs, user["tenant"]).add(user["name"], action, target, count)
@@ -232,7 +235,7 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
         if address.normalized is None:
             raise HTTPException(422, "Enter a valid email address")
         throttle(f"signup:{request.client.host if request.client else ''}")
-        if not may_sign_up(body.email):
+        if not may_sign_up(body.email) and not OperatorStore(jobs).invited(body.email):
             raise HTTPException(403, "Accounts are by invitation. This email is not invited.")
         try:
             created = accounts.signup(body.name, body.email, body.password, body.workspace)
@@ -287,7 +290,7 @@ def create_workspace_app_router(jobs: JobStore, services=None) -> APIRouter:
 
     @router.get("/me")
     def me(user: User) -> dict:
-        return user
+        return {**user, "superadmin": is_superadmin(user.get("email"))}
 
     @router.patch("/me")
     def update_me(body: ProfileUpdate, user: User) -> dict:

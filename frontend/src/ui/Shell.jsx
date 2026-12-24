@@ -1,4 +1,4 @@
-import { Activity, Ban, ChartNoAxesColumn, CircleCheck, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Send, Settings as SettingsIcon, Sun, TableProperties } from "lucide-react";
+import { Activity, Ban, ShieldCheck, ChartNoAxesColumn, CircleCheck, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Send, Settings as SettingsIcon, Sun, TableProperties } from "lucide-react";
 import { api } from "../lib/api.js";
 import { initials } from "./marks.jsx";
 import { ListNotices } from "./listActions.jsx";
@@ -36,6 +36,7 @@ export default function Shell({ user, features = {}, section, openId, dark, onTh
         { heading: user.name, detail: user.email },
         { label: "Settings", icon: SettingsIcon, href: "#/settings" },
         { label: "Mail health", icon: Activity, href: "#/health" },
+        ...(user.superadmin ? [{ label: "Super-admin", icon: ShieldCheck, href: "#/admin" }] : []),
         { label: dark ? "Light theme" : "Dark theme", icon: dark ? Sun : Moon, onSelect: onTheme },
         { label: "Sign out", icon: LogOut, onSelect: signOut },
       ]}>

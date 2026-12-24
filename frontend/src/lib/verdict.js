@@ -43,6 +43,7 @@ export const STEP_LABELS = {
   verify: "Verification",
   suppression: "Blocked list",
   catch_all_score: "Accept-all score",
+  second_opinion: "Second opinion",
   domain_guess: "Domain guess",
   verdict: "Verdict",
 };
@@ -54,6 +55,8 @@ export const stepLabel = name => STEP_LABELS[name] || name.replaceAll("_", " ");
 export const SUB_STATUS = {
   smtp_accepted: "Mail server accepted the mailbox",
   catch_all_resolved: "Accept-all, resolved by evidence",
+  catch_all_confirmed: "Accept-all domain, confirmed by a second opinion",
+  server_silent_confirmed: "Server would not answer; confirmed by a second opinion",
   mailbox_not_found: "Mailbox does not exist",
   mailbox_disabled: "Mailbox disabled",
   no_mail_host: "Domain cannot receive mail",

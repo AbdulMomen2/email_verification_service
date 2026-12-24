@@ -20,6 +20,8 @@ const SAMPLES = [["known@fixture.example.org", "Valid"], ["nobody@fixture.exampl
 
 function checkName(name) {
   if (name.startsWith("dnsbl:")) return `${LISTS[name.slice(6)]?.[0] || name.slice(6)} blocklist`;
+  if (name.startsWith("dbl:")) return `${name.slice(4)} on Spamhaus’s domain list`;
+  if (name === "probing") return "Mail-server checks";
   if (name.startsWith("honesty:")) return `${providerLabel(name.slice(8))} answers`;
   if (name.startsWith("canary:")) return `${providerLabel(name.slice(7))} accuracy`;
   if (name.startsWith("provider:")) return `${providerLabel(name.slice(9).split("@")[0])} mail servers`;
@@ -35,6 +37,8 @@ function fix({ name, status }) {
   if (name === "ptr") return "In the hosting provider’s control panel, set the reverse DNS of the public IP to the probe host name, and point that name back to the same IP.";
   if (name === "helo_matches_ptr") return "Set OIKKO_PROBE_HELO to the reverse DNS name shown above, then restart Oikko.";
   if (name === "identity") return "Set OIKKO_PROBE_HELO and OIKKO_PROBE_MAIL_FROM to a domain you control, then restart Oikko.";
+  if (name.startsWith("dbl:")) return "Our sending domain is on Spamhaus’s domain list, so mail-server checks are paused. Look it up at check.spamhaus.org, fix the cause, request removal, or move checks to a separate domain (docs/runbooks/blocklists.md).";
+  if (name === "probing") return "Finds and verifications still run, without the mail server’s own answer. An operator can allow checks again from the super-admin page once the cause is fixed.";
   if (name.startsWith("dnsbl:")) return "Look up the public IP on the blocklist’s site and follow its removal steps. If the IP is a home or dynamic address, use a server with a static one.";
   if (name.startsWith("honesty:")) return "Its accepted addresses are marked unknown until it behaves as usual again.";
   if (name.startsWith("canary:")) return status === "fail" ? "This provider accepts addresses that don’t exist, so its results are marked unknown until a check is clean again." : "Correct the canary addresses in the OIKKO_CONFIG file: they must be hosted by this provider and include one that does not exist.";

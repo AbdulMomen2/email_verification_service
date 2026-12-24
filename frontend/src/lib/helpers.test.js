@@ -57,6 +57,8 @@ test("verifier helpers", async () => {
   assert.equal(statusMeta("valid").tone, "green");
   assert.equal(statusMeta("accept_all").label, "Accept-all");
   assert.equal(subStatus("catch_all_low_confidence"), "Accept-all domain, low confidence");
+  assert.equal(subStatus("catch_all_confirmed"), "Accept-all domain, confirmed by a second opinion");
+  assert.equal(stepLabel("second_opinion"), "Second opinion");
   assert.equal(statusMeta("brand_new").label, "brand new");
   assert.equal(subStatus("greylisted"), "The server asked to try again later");
   assert.equal(stepLabel("catch_all_control"), "Catch-all test");

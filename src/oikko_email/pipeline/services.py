@@ -123,6 +123,15 @@ class Services:
         from a listed domain gets refused and can spread the listing to the parent domain."""
         if _truthy("OIKKO_PROBE_PAUSED"):
             return "paused by the operator (OIKKO_PROBE_PAUSED)"
+        if self.store is not None:
+            from oikko_email.saas.operator_store import PROBING_PAUSED, OperatorStore
+
+            try:
+                paused = OperatorStore(self.store).setting(PROBING_PAUSED)
+            except Exception:  # before the first migration, or the database is down
+                paused = None
+            if paused:
+                return paused
         if self.identity is None or self.fixture is not None:
             return None
         with self._lock:
@@ -289,6 +298,15 @@ class Services:
             if self._health and monotonic() - self._health[0] < max_age_s:
                 return self._health[1]
         report = check_health(self.identity)
+        paused = self.probing_paused()
+        if paused:
+            from dataclasses import replace
+
+            from oikko_email.verification.identity import Check
+
+            report = replace(
+                report, ready=False, checks=(Check("probing", "fail", paused), *report.checks)
+            )
         with self._lock:
             self._health = (monotonic(), report)
         return report
