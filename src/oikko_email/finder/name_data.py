@@ -12,6 +12,10 @@ SUFFIXES = frozenset(
     {
         "jr", "sr", "ii", "iii", "iv", "v", "phd", "md", "mba", "cpa", "esq", "pe", "rn", "dds",
         "jd", "msc", "bsc", "ma", "ba", "pmp", "cfa", "shrm", "cissp", "mph", "dvm", "do",
+        # Trade and professional credentials people put after their names on LinkedIn.
+        "csp", "cpmr", "asla", "leed", "ap", "capp", "cpp", "atd", "cmco", "asm", "cda", "cfp",
+        "cma", "cia", "sphr", "phr", "cpsm", "cfm", "fma", "rpa", "chst", "ohst", "cih", "cem",
+        "cpe", "ccm", "pmi", "aia", "ncarb", "cgc", "cbo", "cpcu", "clu", "chfc", "ea", "cgma",
     }
 )  # fmt: skip
 PARTICLES = frozenset(

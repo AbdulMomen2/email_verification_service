@@ -32,6 +32,7 @@ from oikko_email.verification.verdict import (
     Outcome,
     Status,
     Step,
+    catch_all_verdict,
     decide_verdict,
 )
 
@@ -295,8 +296,11 @@ class Verifier:
         self._resolve([item for item in work if item.result is None])
         return [item.result for item in work]
 
-    def domain_facts(self, domain: str) -> DomainFacts:
-        """Routing, provider, gateway and catch-all state of a domain (spec DOM-7)."""
+    def domain_facts(self, domain: str, probe: bool = True) -> DomainFacts:
+        """Routing, provider, gateway and catch-all state of a domain (spec DOM-7).
+
+        With `probe=False` an unknown catch-all state stays unknown: the caller's first
+        session asks the test address alongside its own recipients, saving a session."""
         steps: list[Step] = []
         started = monotonic()
         routing = self._lookup(domain)
@@ -318,6 +322,7 @@ class Verifier:
         checked_at = cached.get("catch_all_checked_at")
         if (
             catch_all is None
+            and probe
             and self.prober
             and provider.probe
             and status in ROUTABLE
@@ -377,6 +382,7 @@ class Verifier:
                 cached = None  # its yes means nothing until a canary run is clean again
         if cached and not _too_old(cached, max_age_days, self.now()):
             result = replace(_restore(cached), email=raw, from_cache=True, billable=False)
+            result = self._rescore_catch_all(result, address.normalized)
             item.result = replace(
                 result, steps=(Step("cache", Outcome.INFO, f"from {result.verified_at}"),)
             )
@@ -498,7 +504,8 @@ class Verifier:
         known = facts.get("catch_all")
         for item in items:
             item.greylister = bool(facts.get("greylists"))
-        size = self.prober.max_rcpt
+        limit = settings.get("smtp.max_rcpt_by_provider", {}).get(getattr(provider, "name", None))
+        size = min(self.prober.max_rcpt, limit or self.prober.max_rcpt)
         for start in range(0, len(items), size):
             chunk = items[start : start + size]
             if known and start:  # the first session showed that it accepts everyone
@@ -658,6 +665,27 @@ class Verifier:
             self.history(attempts)
         except Exception:  # history must never break verification
             logger.exception("attempt_history_failed attempts=%d", len(attempts))
+
+    def _rescore_catch_all(self, result: VerifierResult, address: str) -> VerifierResult:
+        """A saved accept-all answer keeps its mail-server fact, but its score follows the
+        evidence as it stands now: a page may have published the address since."""
+        if not result.sub_status.startswith("catch_all_") or not self.catch_all_evidence:
+            return result
+        evidence = replace(self.catch_all_evidence(address), bounced=self.cache.bounced(address))
+        verdict = catch_all_verdict(evidence, "random_address_accepted")
+        scored = ("random_address_accepted", "catch_all_score:", "pattern_probability:",
+                  "evidence_score:", "delivered_recently:", "employment_fresh", "bounced_recently",
+                  "measured_on:", "score_is_an_estimate")  # fmt: skip
+        reasons = list(verdict.reasons)
+        confidence = self.with_measured(verdict.confidence, reasons)
+        kept = [reason for reason in result.reasons if not reason.startswith(scored)]
+        return replace(
+            result,
+            status=verdict.status,
+            sub_status=verdict.sub_status,
+            confidence=confidence,
+            reasons=(*reasons[:-1], *kept, reasons[-1]),
+        )
 
     def _finish(self, item: _Work) -> VerifierResult:
         address = item.address

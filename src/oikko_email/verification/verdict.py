@@ -153,7 +153,7 @@ def catch_all_band(score: int) -> tuple[Status, str]:
     return Status.RISKY, "catch_all_low_confidence"
 
 
-def _catch_all_verdict(evidence: CatchAllEvidence, reason: str) -> Verdict:
+def catch_all_verdict(evidence: CatchAllEvidence, reason: str) -> Verdict:
     score = catch_all_score(evidence)
     reasons = [reason, f"catch_all_score:{score}"]
     if evidence.pattern:
@@ -204,7 +204,7 @@ def decide_verdict(facts: Facts) -> Verdict:
             return Verdict(Status.RISKY, "role_based", 85, ("smtp_accepted", "role_address"))
         return Verdict(Status.VALID, "smtp_accepted", 95, ("smtp_accepted",))
     if mailbox == MailboxEvidence.CATCH_ALL:
-        verdict = _catch_all_verdict(facts.catch_all, "random_address_accepted")
+        verdict = catch_all_verdict(facts.catch_all, "random_address_accepted")
         if facts.role and verdict.status != Status.RISKY:
             return Verdict(Status.RISKY, "role_based", verdict.confidence, verdict.reasons)
         return verdict
@@ -213,7 +213,7 @@ def decide_verdict(facts: Facts) -> Verdict:
     if facts.provider_accepts_all and mailbox == MailboxEvidence.UNCHECKED:
         # Spec 5.5: Yahoo/AOL accept every RCPT, so a probe proves nothing. Treat the
         # address as accept-all; the score comes only from non-SMTP evidence.
-        verdict = _catch_all_verdict(facts.catch_all, "provider_anti_enumeration")
+        verdict = catch_all_verdict(facts.catch_all, "provider_anti_enumeration")
         return Verdict(
             Status.ACCEPT_ALL, "catch_all_medium_confidence", verdict.confidence, verdict.reasons
         )

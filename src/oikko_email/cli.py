@@ -5,6 +5,7 @@ import csv
 import json
 import logging
 import sys
+import time
 from collections.abc import Sequence
 from dataclasses import asdict
 from functools import partial
@@ -162,6 +163,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Go on although this address is on a blocklist; refusals are expected.",
     )
     prove.add_argument("--total", type=int, default=700, help="Recipient checks in total.")
+    prove.add_argument(
+        "--workers",
+        type=int,
+        choices=range(1, 33),
+        default=2,
+        metavar="1-32",
+        help="Companies checked at once. Each company and provider keeps its own limit.",
+    )
+    board = commands.add_parser(
+        "scoreboard", help="Our finder next to other tools on the same leads."
+    )
+    board_actions = board.add_subparsers(dest="action", required=True)
+    ours = board_actions.add_parser("ours", help="Answers of a proof run.")
+    ours.add_argument("people", type=Path, help="The lead file the proof run read.")
+    ours.add_argument("finder_log", type=Path, help="Its finder.jsonl.")
+    ours.add_argument("--out", type=Path, required=True)
+    fetch = board_actions.add_parser("fetch", help="Ask another tool; asks each lead once.")
+    fetch.add_argument("tool", choices=("hunter", "anymailfinder"))
+    fetch.add_argument("people", type=Path)
+    fetch.add_argument("--key-file", type=Path, required=True, help="File with the API key.")
+    fetch.add_argument("--out", type=Path, required=True)
+    fetch.add_argument("--limit", type=int, help="Ask at most this many leads now.")
+    truth = board_actions.add_parser("truth", help="Bounces and deliveries from Instantly.")
+    truth.add_argument("--key-file", type=Path, required=True, help="Read-only Instantly key.")
+    truth.add_argument("--out", type=Path, required=True)
+    report = board_actions.add_parser("report", help="Score every tool the same way.")
+    report.add_argument("people", type=Path)
+    report.add_argument("--answers", nargs="+", required=True, metavar="TOOL=FILE")
+    report.add_argument("--truth", type=Path)
     bulk = commands.add_parser("verify-file", help="Generate email-only reports.")
     bulk.add_argument("input", type=Path)
     bulk.add_argument("--email-column", default="Official Business Email")
@@ -212,6 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if report.ready else 1
         elif args.command == "benchmark":
             return _benchmark(args)
+        elif args.command == "scoreboard":
+            return _scoreboard(args)
         elif args.command in {"find-email", "run-list"}:
             return _with_services(args)
         elif args.command == "suppression":
@@ -304,6 +336,52 @@ def _verify_emails(args) -> int:
             return 2
         prober = SmtpProber(identity)
     _print_results(Verifier(prober=prober).verify_many(args.email), steps)
+    return 0
+
+
+def _key(path: Path) -> str:
+    """An API key from a file only its owner can read; never from the command line."""
+    if path.stat().st_mode & 0o077:
+        raise ValueError(f"{path} can be read by others: run chmod 600 {path}")
+    key = path.read_text().strip()
+    if not key:
+        raise ValueError(f"{path} is empty")
+    return key
+
+
+def _scoreboard(args) -> int:
+    import httpx
+
+    from oikko_email.proof import scoreboard as board
+    from oikko_email.proof.runner import read_people
+
+    if args.action == "ours":
+        answers = board.ours_from_proof(read_people(args.people), args.finder_log)
+        done = {answer.key for answer in board.read_answers(args.out)}
+        for answer in answers:
+            if answer.key not in done:
+                board.write_answer(args.out, answer)
+        print(json.dumps({"added": len(answers) - len(done & {a.key for a in answers})}))
+    elif args.action == "fetch":
+        with httpx.Client() as client:
+            lookup = board.TOOLS[args.tool](client, _key(args.key_file))
+            counts = board.fetch(read_people(args.people), args.out, lookup, limit=args.limit)
+        print(json.dumps(dict(counts), indent=2))
+    elif args.action == "truth":
+        with httpx.Client() as client:
+            leads = board.instantly_leads(client, _key(args.key_file))
+            print(json.dumps(dict(board.collect_truth(leads, args.out)), indent=2))
+    else:
+        leads = len(read_people(args.people))
+        truth = board.read_truth(args.truth)
+        tools = {}
+        for item in args.answers:
+            name, _, path = item.partition("=")
+            tools[name] = board.read_answers(Path(path))
+        report = {name: board.score(answers, truth, leads) for name, answers in tools.items()}
+        report["agreement"] = board.agreement(tools)
+        report["truth_addresses"] = len(truth)
+        print(json.dumps(report, indent=2))
     return 0
 
 
@@ -442,6 +520,7 @@ def _prove(args) -> int:
         per_domain=args.per_company,
         total=args.total,
         accept_listed=args.accept_listed,
+        sessions=min(args.workers, 16),
     )
     folder = args.folder / "dry-run" if args.dry_run else args.folder
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -449,8 +528,10 @@ def _prove(args) -> int:
         services,
         people,
         folder,
-        check_ip=lambda: None if args.dry_run or args.accept_listed else listed_on(),
+        check_ip=lambda: None if args.dry_run or args.accept_listed else listed_on(identity),
+        workers=args.workers,
     )
+    started = time.monotonic()
     if args.part == "finder":
         entries = run.find(args.limit, args.retry)
     else:
@@ -461,6 +542,8 @@ def _prove(args) -> int:
         "statuses": dict(summary(entries)),
         "recipient_checks": sum(guard.used.values()) if guard else 0,
         "stopped": guard.stopped if guard else None,
+        "seconds": round(time.monotonic() - started, 1),
+        "waited_for_turn_s": round(services.pacer.waited_s, 1),
     }
     print(json.dumps(report, indent=2))
     return 0

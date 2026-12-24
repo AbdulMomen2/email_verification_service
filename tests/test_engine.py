@@ -85,6 +85,29 @@ def test_catch_all_is_cached_per_domain_and_confidence_uses_evidence():
     assert any("cached" in step.detail for step in later.steps)
 
 
+def test_a_saved_catch_all_answer_follows_new_evidence():
+    cache, published = MemoryCache(), set()
+
+    def evidence(address):
+        return (
+            CatchAllEvidence(pattern=1.0, evidence=0.8)
+            if address in published
+            else CatchAllEvidence()
+        )
+
+    with running_fixture() as server:
+        first = fixture_verifier(server, cache=cache, catch_all_evidence=evidence).verify_one(
+            "sales@catchall.example.org"
+        )
+        published.add("sales@catchall.example.org")  # the company's page shows it since
+        again = fixture_verifier(server, cache=cache, catch_all_evidence=evidence).verify_one(
+            "sales@catchall.example.org"
+        )
+    assert first.status == Status.RISKY and again.from_cache
+    assert again.status == Status.ACCEPT_ALL and again.confidence == 64
+    assert "evidence_score:0.80" in again.reasons and again.reasons[-1] == "score_is_an_estimate"
+
+
 def test_bounce_history_marks_catch_all_invalid():
     cache = MemoryCache()
     cache.bounces.add("old@catchall.example.org")
@@ -167,3 +190,23 @@ def test_presend_max_age_forces_a_fresh_check():
         assert fresh.verify_one("known@fixture.example.org").from_cache
         again = fresh.verify_one("known@fixture.example.org", max_age_days=7)
     assert not again.from_cache
+
+
+def test_a_provider_can_get_fewer_recipients_per_session(monkeypatch):
+    # Microsoft 365 answers "452 4.5.3 Too many recipients" to a new sender's busy sessions,
+    # so smtp.max_rcpt_by_provider gives it one recipient a session.
+    from oikko_email import settings
+
+    real = settings.get
+    limits = {"self_hosted": 1}
+    monkeypatch.setattr(
+        settings,
+        "get",
+        lambda key, default=None: (
+            limits if key == "smtp.max_rcpt_by_provider" else real(key, default)
+        ),
+    )
+    with running_fixture() as server:
+        fixture_verifier(server).verify_many(["ghost@m365.example.org", "owner@m365.example.org"])
+        assert server.sessions == 2
+    assert real("smtp.max_rcpt_by_provider") == {"microsoft365": 1}

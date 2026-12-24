@@ -225,6 +225,15 @@ def test_catch_all_domain_returns_best_guess_never_valid(server):
     assert result.candidates_tried == 1
 
 
+def test_one_session_asks_the_test_address_and_the_first_candidate(server):
+    before = server.sessions
+    finder(server).find(PersonQuery(full_name="Mary Major", domain="catchall.example.org"))
+    assert server.sessions - before == 1
+    before = server.sessions
+    found = finder(server).find(PersonQuery(full_name="Jane Doe", domain="people.example.org"))
+    assert found.status == "valid" and server.sessions - before == 1
+
+
 def test_published_address_on_catch_all_domain_gets_high_confidence(server):
     pages = {
         "https://catchall.example.org/robots.txt": (404, "", ""),
@@ -423,4 +432,22 @@ def test_jobs_without_a_mailbox(server, title, found):
 def test_benchmark_people_do_not_get_worse():
     report = run_finder_benchmark(Path(__file__).parent / "fixtures" / "finder_people.csv")
     assert report["wrong_person"] == []
-    assert report["found"] >= 47 and report["probes"] <= 150
+    # Up to 6 candidates where the server rejects the first 5 clearly: 47 -> 49 found, 154 -> 161.
+    assert report["found"] >= 49 and report["probes"] <= 165
+
+
+@pytest.mark.parametrize(
+    ("first", "last", "full", "expected"),
+    [
+        ("David", "Jolicoeur, Cpmr, Csp", "", ("david", "jolicoeur")),
+        ("Arthur", "Eddy, Asla, Leed Ap", "", ("arthur", "eddy")),
+        ("Scott", "Blackman, Cpp, Atd, Cmco", "", ("scott", "blackman")),
+        ("John", "E. Markelwith", "", ("john", "markelwith")),
+        ("", "", "John E. Markelwith", ("john", "markelwith")),
+        ("", "", "Ken J. Boegeman, Csp, Asm, Cda", ("ken", "boegeman")),
+        ("", "", "Maria e Silva", ("maria", "esilva")),
+    ],
+)
+def test_credentials_and_initials_are_not_part_of_the_last_name(first, last, full, expected):
+    name = parse_name(full or None, first or None, last or None)
+    assert (name.first, name.last) == expected

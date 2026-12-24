@@ -14,6 +14,10 @@ top_k = 3  # RANK-1: candidates checked when the domain has known addresses
 # With no known address the pattern itself is a guess, so a few more are tried. Compare with
 # `oikko-email benchmark --finder` before changing either number.
 top_k_new_domain = 5
+# When the server clearly rejects all of those, up to this many in total are tried. With a
+# second opinion, rarer patterns after these are asked there, and one it confirms costs one
+# more check here (the proof run's per-company limit is 8, the test address included).
+top_k_rejected = 6
 
 [inference]
 min_people = 3
@@ -28,6 +32,8 @@ press = 0.9
 third_party = 0.6
 old_document = 0.5
 common_crawl = 0.7
+web_archive = 0.7
+second_opinion = 0.8
 
 [smtp]
 connect_timeout_s = 10
@@ -35,6 +41,8 @@ banner_timeout_s = 30
 command_timeout_s = 30
 session_timeout_s = 120
 max_rcpt_per_session = 3
+# Fewer per session where a provider throttles new senders (Microsoft 365: 452 4.5.3).
+max_rcpt_by_provider = { microsoft365 = 1 }
 tarpit_threshold_ms = 5000
 control_local_part_length = 14
 
@@ -48,6 +56,7 @@ domain_cooloff_min = 60
 [pacing]
 global_sessions = 8
 default_domain_sessions_per_min = 1
+provider_sessions = 4  # at once to one provider (Google, Microsoft) across all its domains
 max_wait_s = 2  # queued rows go back to the queue rather than wait longer than this
 session_lease_s = 40  # how long a killed worker keeps its place at a mail server
 breaker_threshold = 5
@@ -138,6 +147,11 @@ stop_after_same_invalid = 2
 [finder]
 company_site_max_pages = 8
 company_site_timeout_s = 5
+# Pages the company has since changed, from the Internet Archive (asked in parallel).
+web_archive = true
+web_archive_max_pages = 4
+web_archive_timeout_s = 10
+web_archive_wait_s = 3  # a find waits at most this long for the archive
 likely_pages = [
   "contact", "contact-us", "about", "about-us", "team", "our-team", "leadership",
   "management", "staff", "people", "company", "who-we-are", "press", "news", "media",
@@ -154,7 +168,12 @@ frontline_titles = [
 # With no company size, these titles suggest a small company. Set the list to [] to turn
 # this off.
 owner_titles = ["owner", "founder", "cofounder", "co founder", "ceo", "chief executive officer"]
-owner_size_band = "1-10"
+owner_size_band = "owner"
+# A second opinion on catch-all candidates (OIKKO_INSTANTLY_API_KEY): the best this many are
+# asked; exactly one confirmed is labelled valid with this confidence.
+second_opinion_candidates = 3
+second_opinion_max = 8  # asked when none of the first are confirmed
+second_opinion_confidence = 90
 # A title with one of these words is an office job ("Driver Manager", "Server Engineer").
 office_words = [
   "manager", "director", "head", "chief", "lead", "supervisor", "owner", "founder", "partner",
@@ -174,6 +193,9 @@ office_words = [
 "1001-5000" = [0.04, 0.35, 0.48, 0.13]
 "5001-10000" = [0.05, 0.28, 0.52, 0.15]
 "10001+" = [0.07, 0.22, 0.56, 0.15]
+# Owners and CEOs of 5-25 person companies: 93 addresses confirmed by Apollo and Instantly
+# (25 Dec 2026). Keep last: it has no size, so size_band never picks it.
+owner = [0.43, 0.37, 0.08, 0.12]
 
 # PAT-3: multipliers applied to a pattern's prior. Default 1.0.
 [finder.industry_multipliers.tech]

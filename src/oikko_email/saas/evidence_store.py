@@ -8,6 +8,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 from oikko_email import settings
+from oikko_email.finder.learn import MONTH_DAYS
 from oikko_email.finder.web_evidence import Sighting, WebEvidence
 
 MIGRATION = """
@@ -61,6 +62,7 @@ class StoredWeb:
             read = self.collector.collect(domain, base_url)
             errors = read.errors
             if not read.pages:  # unreachable now: use older sightings, try again next time
+                self._save(read, crawled=False)  # what the archive still shows is kept
                 return WebEvidence(domain, errors=errors, sightings=self._sightings(domain))
             self._save(read)
             crawl = {
@@ -77,25 +79,30 @@ class StoredWeb:
             sightings=self._sightings(domain),
         )
 
-    def _save(self, read: WebEvidence) -> None:
+    def _save(self, read: WebEvidence, crawled: bool = True) -> None:
         blocked = self.suppressed({sighting.address for sighting in read.sightings})
         with self.store.connect() as connection:
-            connection.execute(
-                "INSERT INTO web_crawls VALUES (%s, now(), %s, %s, %s)"
-                " ON CONFLICT (domain) DO UPDATE SET crawled_at = now(), pages = EXCLUDED.pages,"
-                " redirect_domain = EXCLUDED.redirect_domain,"
-                " homepage_text = EXCLUDED.homepage_text",
-                (read.domain, json.dumps(read.pages), read.redirect_domain, read.text),
-            )
+            if crawled:
+                connection.execute(
+                    "INSERT INTO web_crawls VALUES (%s, now(), %s, %s, %s)"
+                    " ON CONFLICT (domain) DO UPDATE SET crawled_at = now(),"
+                    " pages = EXCLUDED.pages, redirect_domain = EXCLUDED.redirect_domain,"
+                    " homepage_text = EXCLUDED.homepage_text",
+                    (read.domain, json.dumps(read.pages), read.redirect_domain, read.text),
+                )
             for item in read.sightings:
                 if item.address in blocked:
                     continue
+                # An archived copy keeps its own date, so its evidence ages from then.
                 connection.execute(
-                    "INSERT INTO email_evidence VALUES (%s, %s, %s, %s, %s, now(), now())"
-                    " ON CONFLICT (address, url) DO UPDATE SET last_seen_at = now(),"
+                    "INSERT INTO email_evidence VALUES (%s, %s, %s, %s, %s,"
+                    " COALESCE(%s, now()), COALESCE(%s, now()))"
+                    " ON CONFLICT (address, url) DO UPDATE SET last_seen_at ="
+                    " GREATEST(email_evidence.last_seen_at, EXCLUDED.last_seen_at),"
                     " label = EXCLUDED.label",
-                    (item.address, item.url, read.domain, item.source_type, item.label),
-                )
+                    (item.address, item.url, read.domain, item.source_type, item.label,
+                     item.first_seen_at, item.last_seen_at),
+                )  # fmt: skip
 
     def _sightings(self, domain: str) -> list[Sighting]:
         with self.store.connect() as connection:
@@ -114,6 +121,27 @@ class StoredWeb:
             )
             for row in rows
         ]
+
+
+def published_evidence(store, address: str):
+    """Catch-all evidence for an address the company publishes on its own pages (CA-2).
+
+    The address is known, not guessed from a pattern, so it counts as the pattern's full
+    weight; its sightings count by number of pages and age, as in the finder."""
+    from oikko_email.verification.verdict import CatchAllEvidence
+
+    with store.connect() as connection:
+        rows = connection.execute(
+            "SELECT last_seen_at FROM email_evidence WHERE address = %s", (address,)
+        ).fetchall()
+    if not rows:
+        return CatchAllEvidence()
+    half_life = settings.get("inference.recency_half_life_months") * MONTH_DAYS
+    age = (datetime.now(UTC) - max(row["last_seen_at"] for row in rows)).days
+    fresh = 0.5 ** (max(0, age) / half_life)
+    return CatchAllEvidence(
+        pattern=1.0, evidence=round(min(0.95, 0.7 + 0.1 * len(rows)) * fresh, 3)
+    )
 
 
 def forget(connection, addresses: list[str]) -> None:

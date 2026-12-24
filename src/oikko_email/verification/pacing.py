@@ -43,7 +43,9 @@ class PacingSettings:
         default_factory=lambda: _pacing("default_domain_sessions_per_min", 1)
     )
     provider_overrides: dict = field(default_factory=lambda: _pacing("provider_overrides", {}))
-    provider_sessions: int = 4  # concurrent sessions to one provider across domains
+    provider_sessions: int = field(  # concurrent sessions to one provider across domains
+        default_factory=lambda: _pacing("provider_sessions", 4)
+    )
     breaker_threshold: int = field(default_factory=lambda: _pacing("breaker_threshold", 5))
     breaker_cooldown_s: float = field(
         default_factory=lambda: _pacing("breaker_cooldown_min", 30) * 60
@@ -84,6 +86,7 @@ class Pacer:
         self._open_until: dict[str, float] = {}
         self.active: dict[str, int] = defaultdict(int)
         self.peak: dict[str, int] = defaultdict(int)
+        self.waited_s = 0.0  # time callers spent waiting for their turn, all sessions
 
     # ----- breaker ------------------------------------------------------------
 
@@ -121,6 +124,7 @@ class Pacer:
         if self.is_open(domain) or self.is_open(provider_key):
             raise CircuitOpen(domain)
         interval = self.settings.interval_s(provider)
+        asked_at = self._clock()
         with self._lock:
             domain_gate = self._domain.setdefault(domain, threading.BoundedSemaphore(1))
             provider_gate = self._provider.setdefault(
@@ -141,6 +145,7 @@ class Pacer:
             if wait > 0:
                 self._sleep(wait)
             with self._lock:
+                self.waited_s += max(0.0, self._clock() - asked_at)
                 self.active[domain] += 1
                 self.peak[domain] = max(self.peak[domain], self.active[domain])
             try:

@@ -15,6 +15,7 @@ Strategy (as in Anymailfinder, Hunter and the open-source finders):
 
 import re
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -37,6 +38,7 @@ from oikko_email.finder.patterns import Candidate, priors, rank_candidates, size
 from oikko_email.finder.web_evidence import Sighting, WebCollector, WebEvidence
 from oikko_email.verification.engine import DomainFacts, VerifierResult
 from oikko_email.verification.pacing import Deferred
+from oikko_email.verification.second_opinion import Opinion
 from oikko_email.verification.verdict import (
     CatchAllEvidence,
     Outcome,
@@ -52,7 +54,7 @@ GENERIC_WORDS = frozenset({"inc", "llc", "ltd", "corp", "company", "group", "the
 
 class EmailVerifier(Protocol):
     def verify_many(self, raws: Sequence[str]) -> list[VerifierResult]: ...
-    def domain_facts(self, domain: str) -> DomainFacts: ...
+    def domain_facts(self, domain: str, probe: bool = True) -> DomainFacts: ...
     def with_measured(self, score: int | None, reasons: list[str]) -> int | None: ...
 
 
@@ -134,7 +136,10 @@ class Finder:
         web: WebCollector | None = None,
         max_checks: int | None = None,
         web_base_url: dict[str, str] | None = None,
+        second_opinion=None,
     ) -> None:
+        """`second_opinion`: a `SecondOpinion` asked about catch-all candidates."""
+        self.second_opinion = second_opinion
         self.verifier = verifier
         self.patterns = patterns or MemoryPatternStore()
         self.web = web
@@ -219,18 +224,23 @@ class Finder:
             if learned.replaced:
                 note += f"; it has replaced {learned.replaced}"
         else:
-            note = f"no known addresses; using patterns typical for {size_band(size)} people"
+            band = size if size in settings.get("finder.size_priors") else size_band(size)
+            note = f"no known addresses; using patterns typical for {band} people"
         steps.append(Step("pattern_learning", Outcome.INFO, note))
 
         strengths = _strengths(name, seen)
+        first = self.max_checks or settings.get(
+            "ranking.top_k" if learned.people else "ranking.top_k_new_domain"
+        )
+        # More are ranked than first tried: they are asked only if the server clearly rejects
+        # every one of the first, which costs little and finds people with rarer patterns.
         candidates = rank_candidates(
             name,
             domain,
             learned.probabilities,
             strengths,
             learned=learned.people > 0,
-            limit=self.max_checks
-            or settings.get("ranking.top_k" if learned.people else "ranking.top_k_new_domain"),
+            limit=first if self.max_checks else max(first, self._rank_limit()),
         )
         exact = [email for email, strength in strengths.items() if strength >= 1.0]
         if len(exact) > 1 or (namesake and not exact):
@@ -254,7 +264,7 @@ class Finder:
         if facts.catch_all is True or not facts.probe_supported:
             result = self._unprovable(name, domain, candidates, facts, steps, seen)
         else:
-            result = self._verify(name, domain, candidates, steps)
+            result = self._verify(name, domain, candidates, steps, seen, first)
         result.evidence = _lineage(result, seen, known)
         return result
 
@@ -317,7 +327,8 @@ class Finder:
 
     def _domain_facts(self, domain: str) -> DomainFacts:
         if domain not in self._facts:
-            self._facts[domain] = self.verifier.domain_facts(domain)
+            # The first candidate session asks the test address too: no session of its own.
+            self._facts[domain] = self.verifier.domain_facts(domain, probe=False)
         return self._facts[domain]
 
     def _web(self, domain: str, steps: list[Step]) -> WebEvidence:
@@ -339,17 +350,36 @@ class Finder:
         return evidence
 
     def _verify(
-        self, name: PersonName, domain: str, candidates: list[Candidate], steps: list[Step]
+        self,
+        name: PersonName,
+        domain: str,
+        candidates: list[Candidate],
+        steps: list[Step],
+        seen: list[Sighting],
+        first: int | None = None,
     ) -> FindResult:
         tried: list[dict] = []
         unknown: list[tuple[Candidate, VerifierResult]] = []
         # The top candidate alone first (most finds hit it), then the rest in one SMTP session.
-        bounds = [0, 1, len(candidates)] if len(candidates) > 1 else [0, len(candidates)]
+        # The rest go only after every earlier one was rejected (an unknown stops the loop).
+        first = min(first or len(candidates), len(candidates))
+        probed = min(len(candidates), max(first, settings.get("ranking.top_k_rejected")))
+        ranked = candidates  # all of them, for a second opinion on a catch-all server
+        rare = candidates[probed:]  # never sent to the server; only a second opinion hears them
+        candidates = candidates[:probed]
+        bounds = sorted({0, min(1, first), first, len(candidates)})
         for start, end in zip(bounds, bounds[1:], strict=False):
+            if start >= first and unknown:
+                break  # the extra candidates are only for servers that answered every one
             chunk = candidates[start:end]
             started = monotonic()
             results = self.verifier.verify_many([candidate.email for candidate in chunk])
             _raise_deferred(results)
+            if not start and results[0].is_catch_all:
+                # The first session's test address was accepted too: nothing here is provable.
+                return self._accept_all(
+                    name, domain, chunk[0], results[0], "accept-all domain", steps, seen, ranked
+                )
             for candidate, result in zip(chunk, results, strict=True):
                 if result.status == Status.DO_NOT_MAIL:
                     return _suppressed(name, domain, steps)
@@ -382,8 +412,19 @@ class Finder:
                     f"{len(tried)} checked; no definite answer ({result.sub_status})",
                 )
             )
+            if result.status == Status.UNKNOWN and self.second_opinion is not None:
+                # The server would not answer us (blocked, greylisting, timeouts).
+                confirmed = self._second_opinion(
+                    domain, candidates, result, steps, "server_silent_confirmed"
+                )
+                if confirmed is not None:
+                    candidate, result = confirmed
             return _found(name, domain, candidate, result, tried, steps)
         steps.append(Step("verify", Outcome.FAIL, f"all {len(tried)} candidates were rejected"))
+        if rare and self.second_opinion is not None:
+            found = self._rare_pattern(name, domain, rare, tried, steps)
+            if found is not None:
+                return found
         return not_found(
             "all_candidates_rejected",
             steps,
@@ -407,6 +448,20 @@ class Finder:
         result = self.verifier.verify_many([best.email])[0]
         _raise_deferred([result])
         reason = "accept-all domain" if facts.catch_all else f"{facts.provider} cannot be probed"
+        return self._accept_all(name, domain, best, result, reason, steps, seen, candidates)
+
+    def _accept_all(
+        self,
+        name: PersonName,
+        domain: str,
+        best: Candidate,
+        result: VerifierResult,
+        reason: str,
+        steps: list[Step],
+        seen: list[Sighting],
+        candidates: Sequence[Candidate] = (),
+    ) -> FindResult:
+        """The best candidate's answer where the server cannot say no, scored by evidence."""
         steps.append(
             Step(
                 "verify",
@@ -425,7 +480,12 @@ class Finder:
                 candidates=[_tried(best, result)],
                 candidates_tried=1,
             )
-        if facts.catch_all is True or result.status == Status.ACCEPT_ALL:
+        if result.is_catch_all and self.second_opinion is not None:
+            confirmed = self._second_opinion(domain, candidates or [best], result, steps)
+            if confirmed is not None:
+                best, result = confirmed
+                return _found(name, domain, best, result, [_tried(best, result)], steps)
+        if result.is_catch_all or result.status == Status.ACCEPT_ALL:
             result = self._score_accept_all(
                 best, result, steps, _seen_lately(name, best.email, seen)
             )
@@ -433,6 +493,96 @@ class Finder:
             confidence = self.verifier.with_measured(result.confidence, reasons)
             result = replace(result, confidence=confidence, reasons=tuple(reasons))
         return _found(name, domain, best, result, [_tried(best, result)], steps)
+
+    def _ask(self, candidates: Sequence[Candidate]) -> list[tuple[Candidate, Opinion]]:
+        """The second opinion on each candidate, asked all at once."""
+        if not candidates:
+            return []
+        with ThreadPoolExecutor(len(candidates)) as pool:
+            answers = pool.map(lambda c: self.second_opinion.check(c.email), candidates)
+            return list(zip(candidates, answers, strict=True))
+
+    def _rank_limit(self) -> int:
+        """Candidates ranked: those the server may hear, plus rarer ones for a second opinion."""
+        probed = settings.get("ranking.top_k_rejected")
+        if self.second_opinion is None:
+            return probed
+        return probed + settings.get("finder.second_opinion_max")
+
+    def _rare_pattern(
+        self,
+        name: PersonName,
+        domain: str,
+        rare: Sequence[Candidate],
+        tried: list[dict],
+        steps: list[Step],
+    ) -> FindResult | None:
+        """The server rejected every usual pattern: a rarer one the second opinion confirms is
+        checked once with the server itself, so the answer rests on our own proof."""
+        started = monotonic()
+        opinions = self._ask(rare)
+        confirmed = [(c, o) for c, o in opinions if o.status == "verified"]
+        summary = ", ".join(f"{c.email.split('@')[0]} {o.status}" for c, o in opinions)
+        provider = opinions[0][1].provider if opinions else "none"
+        if len(confirmed) != 1:
+            steps.append(Step("second_opinion", Outcome.INFO, f"{provider}: {summary}"))
+            return None
+        candidate, opinion = confirmed[0]
+        steps.append(Step("second_opinion", Outcome.PASS, f"{provider}: {summary}", _ms(started)))
+        result = self.verifier.verify_many([candidate.email])[0]
+        _raise_deferred([result])
+        tried.append(_tried(candidate, result))
+        if result.status != Status.VALID:
+            return None
+        if candidate.pattern != "other":
+            self.patterns.record(domain, candidate.email, candidate.pattern, "verified_find")
+        result = replace(result, reasons=tuple(dict.fromkeys([*result.reasons, opinion.reason])))
+        return _found(name, domain, candidate, result, tried, steps)
+
+    def _second_opinion(
+        self,
+        domain: str,
+        candidates: Sequence[Candidate],
+        result: VerifierResult,
+        steps: list[Step],
+        sub_status: str = "catch_all_confirmed",
+    ) -> tuple[Candidate, VerifierResult] | None:
+        """Ask the second opinion about the best few candidates, and a few more if it confirms
+        none. Exactly one confirmed is the answer; none or several leave ours in charge."""
+        started = monotonic()
+        first = settings.get("finder.second_opinion_candidates")
+        opinions = self._ask(candidates[:first])
+        if not any(o.status == "verified" for _, o in opinions):
+            opinions += self._ask(candidates[first : settings.get("finder.second_opinion_max")])
+        confirmed = [(c, o) for c, o in opinions if o.status == "verified"]
+        summary = ", ".join(f"{c.email.split('@')[0]} {o.status}" for c, o in opinions)
+        provider = opinions[0][1].provider if opinions else "none"
+        if len(confirmed) != 1:
+            note = "several confirmed" if confirmed else "none confirmed"
+            steps.append(
+                Step("second_opinion", Outcome.WARN, f"{provider}: {summary}; {note}", _ms(started))
+            )
+            return None
+        candidate, opinion = confirmed[0]
+        steps.append(Step("second_opinion", Outcome.PASS, f"{provider}: {summary}", _ms(started)))
+        if candidate.email != result.email and result.is_catch_all:
+            result = self.verifier.verify_many([candidate.email])[0]  # domain known: no probe
+            _raise_deferred([result])
+            if result.status in {Status.DO_NOT_MAIL, Status.INVALID}:
+                return None
+        elif candidate.email != result.email:
+            result = replace(result, email=candidate.email)  # the silent server is not asked again
+        if candidate.pattern != "other":
+            self.patterns.record(domain, candidate.email, candidate.pattern, "second_opinion")
+        reasons = [r for r in result.reasons if not r.startswith(("measured_on", "score_is"))]
+        return candidate, replace(
+            result,
+            status=Status.VALID,
+            sub_status=sub_status,
+            confidence=settings.get("finder.second_opinion_confidence"),
+            reasons=tuple(dict.fromkeys([*reasons, opinion.reason])),
+            billable=True,
+        )
 
     @staticmethod
     def _score_accept_all(

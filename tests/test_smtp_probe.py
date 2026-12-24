@@ -319,6 +319,19 @@ def test_health_report():
     )
     assert {c.name: c.status for c in again.checks}["dnsbl:bl.spamcop.net"] == "pass"
 
+    # Spamhaus ignores public resolvers; its own mirrors give the answer.
+    mirror = {"2.0.0.127.zen.spamhaus.org": ["127.0.0.2"]}
+    direct = check_health(
+        IDENTITY,
+        query=lambda name, kind: [] if "spamhaus" in name else records.get(name, []),
+        public_ip_query=lambda: "1.2.3.4",
+        connect=lambda host, port, timeout: "220 mx.google.com ESMTP",
+        direct=lambda zone: (
+            (lambda name, kind: mirror.get(name, [])) if "spamhaus" in zone else None
+        ),
+    )
+    assert {c.name: c.status for c in direct.checks}["dnsbl:zen.spamhaus.org"] == "pass"
+
     def refuse(host, port, timeout):
         raise TimeoutError
 
@@ -399,3 +412,25 @@ def test_ipv6_is_used_only_where_it_works(monkeypatch):
     monkeypatch.setattr(smtp_probe, "_has_ipv6", lambda: True)
     assert smtp_probe._reachable(addresses) == ["192.0.2.1", "192.0.2.2", *addresses[:2]]
     assert smtp_probe._reachable(("2001:db8::1",)) == ["2001:db8::1"]
+
+
+def test_a_listed_sender_domain_fails_health_and_stops_probing():
+    from oikko_email.verification.identity import _domain_blocklists, _identity_domains
+
+    identity = ProbeIdentity("probe.example.org", "verify@check.example.org")
+    assert _identity_domains(identity) == ["probe.example.org", "check.example.org"]
+    assert _identity_domains(ProbeIdentity("[1.2.3.4]", "v@check.example.org")) == [
+        "check.example.org"
+    ]
+    listed = {
+        "check.example.org.dbl.spamhaus.org": ["127.0.1.2"],
+        "dbltest.com.dbl.spamhaus.org": ["127.0.1.2"],
+    }
+    checks = _domain_blocklists(_identity_domains(identity), lambda n, k: listed.get(n, []))
+    assert {c.name: c.status for c in checks} == {
+        "dbl:probe.example.org": "pass",
+        "dbl:check.example.org": "fail",
+    }
+    # A list that ignores us is unknown, never a clean bill of health.
+    silent = _domain_blocklists(["check.example.org"], lambda n, k: [])
+    assert silent[0].status == "unknown"

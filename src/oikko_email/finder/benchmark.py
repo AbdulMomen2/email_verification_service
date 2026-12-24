@@ -22,7 +22,7 @@ class ListedMailboxes:
         self.mailboxes = mailboxes
         self.probes = 0
 
-    def domain_facts(self, domain: str) -> DomainFacts:
+    def domain_facts(self, domain: str, probe: bool = True) -> DomainFacts:
         return DomainFacts(
             domain,
             "MX_PRESENT",

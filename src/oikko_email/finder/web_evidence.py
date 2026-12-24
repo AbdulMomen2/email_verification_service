@@ -7,9 +7,11 @@ pages, honoring robots.txt, with strict size, time and page limits, and never
 connecting to private network addresses.
 """
 
+import logging
 import re
 import socket
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html import unescape
@@ -24,6 +26,7 @@ from oikko_email.finder.domain import registrable_domain
 from oikko_email.finder.visible_text import VisibleText, read_page
 from oikko_email.verification.routing import is_public_destination
 
+logger = logging.getLogger(__name__)
 USER_AGENT = "OikkoBot/0.1 (+https://oikko.ai/bot; email verification research)"
 PRESS = frozenset({"press", "news", "media"})
 EMAIL = re.compile(r"[a-z0-9][a-z0-9._%+'-]{0,63}@[a-z0-9.-]+\.[a-z]{2,}", re.I)
@@ -86,7 +89,12 @@ class WebCollector:
         max_bytes: int = 1_000_000,
         timeout: float | None = None,
         allow_private: bool = False,
+        archive=None,
     ) -> None:
+        """`archive`: an `ArchiveCollector`, asked in parallel for pages the site has since
+        changed."""
+        self.archive = archive
+        self._archive_pool = ThreadPoolExecutor(4, thread_name_prefix="web-archive")
         self.max_pages = max_pages or settings.get("finder.company_site_max_pages")
         self.max_bytes = max_bytes
         self.timeout = timeout or settings.get("finder.company_site_timeout_s")
@@ -126,6 +134,29 @@ class WebCollector:
     def collect(self, domain: str, base_url: str | None = None) -> WebEvidence:
         if domain in self._cache and monotonic() - self._cache[domain][0] < CACHE_S:
             return self._cache[domain][1]
+        if self.archive is None:
+            evidence = self._crawl(domain, base_url)
+        else:
+            old = self._archive_pool.submit(self.archive.collect, domain)
+            evidence = self._crawl(domain, base_url)
+            try:
+                # The archive is slow at times: a find waits only this long. A later answer
+                # still lands in the archive's own cache for the next find at this company.
+                archived = old.result(timeout=settings.get("finder.web_archive_wait_s"))
+            except TimeoutError:
+                evidence.errors.append("archive: still reading")
+            except Exception:  # the archive must never break a find
+                logger.exception("web_archive_failed")
+            else:
+                known = {(s.address, s.url) for s in evidence.sightings}
+                evidence.sightings += [
+                    s for s in archived.sightings if (s.address, s.url) not in known
+                ]
+                evidence.errors += archived.errors
+        self._cache[domain] = (monotonic(), evidence)
+        return evidence
+
+    def _crawl(self, domain: str, base_url: str | None) -> WebEvidence:
         evidence = WebEvidence(domain)
         base = (base_url or f"https://{domain}").rstrip("/") + "/"
         robots = RobotFileParser()
@@ -162,7 +193,6 @@ class WebCollector:
             self._extract(page, final_url, evidence)
             if url in (base, "http://" + base.removeprefix("https://")):
                 queue.extend(self._likely_links(html, final_url, domain))
-        self._cache[domain] = (monotonic(), evidence)
         return evidence
 
     @staticmethod

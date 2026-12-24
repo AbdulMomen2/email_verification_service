@@ -244,3 +244,16 @@ def test_colleagues_in_the_list_teach_the_pattern(store, services):  # noqa: F81
     drain(store, services)
     ann = ListStore(store).rows("svc-a", job_id)[0]["result"]
     assert ann["candidates"][0]["email"] == "leea@people.example.org"
+
+
+def test_pacer_counts_the_time_spent_waiting_for_a_turn():
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    pacer = Pacer(PacingSettings(domain_sessions_per_min=1), clock=lambda: now[0], sleeper=sleep)
+    for _ in range(3):
+        with pacer.slot("a.example", "other"):
+            pass
+    assert pacer.waited_s == 120  # the second and third session each waited a minute

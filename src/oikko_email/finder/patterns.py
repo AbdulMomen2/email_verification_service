@@ -86,7 +86,8 @@ def priors(
     size: str | None = None, industry: str | None = None, country: str | None = None
 ) -> dict[str, float]:
     """Share of each pattern before anything is known about the domain (PAT-2, PAT-3)."""
-    *common, other = settings.get("finder.size_priors")[size_band(size)]
+    table = settings.get("finder.size_priors")
+    *common, other = table[size if size in table else size_band(size)]
     weights = dict(zip(COMMON, common, strict=True))
     rest = {name: share for name, share, _ in _PATTERNS if name not in weights}
     total = sum(rest.values())

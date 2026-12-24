@@ -139,8 +139,14 @@ def parse_name(
         words = _words(given)
         if not words:
             return None
-        middle_words = words[1:] + _words(middle or "")
-        surname = [w for w in family.split() if _token(ascii_fold(w)) not in SUFFIXES]
+        # In a last-name column, what follows a comma is credentials ("Baker, CPA"), and a
+        # leading initial is a middle name ("E. Markelwith").
+        family_words = family.split(",")[0].split()
+        initials = []
+        while len(family_words) > 1 and len(family_words[0].strip(".")) == 1:
+            initials.append(family_words.pop(0))
+        middle_words = words[1:] + _words(middle or "") + _words(" ".join(initials))
+        surname = [w for w in family_words if _token(ascii_fold(w)) not in SUFFIXES]
         # "Jane Ann" in a first-name column: the second word is a middle name.
         readings = _readings([words[0], *middle_words, *surname], code, surname_size=len(surname))
     else:
@@ -190,7 +196,8 @@ def _readings(words: list[str], code: str, surname_size: int | None = None) -> l
 
     # Keep particles with the surname: "Ludwig van Beethoven" → "van Beethoven".
     split = len(words) - (surname_size or 1)
-    while split > 1 and tokens[split - 1] in PARTICLES:
+    # A capital single letter is an initial ("John E. Smith"), not the particle "e" or "y".
+    while split > 1 and tokens[split - 1] in PARTICLES and not words[split - 1].isupper():
         split -= 1
     first, between, last = words[0], words[1:split], words[split:]
     middle = " ".join(between)

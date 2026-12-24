@@ -9,6 +9,7 @@ Live checks with a database share one pacer state across all processes and machi
 (`saas/pacing_store.py`); otherwise one in-memory Pacer serves the whole process.
 """
 
+import logging
 import os
 import threading
 from time import monotonic
@@ -23,6 +24,9 @@ from oikko_email.verification.pacing import Pacer, PacingSettings
 from oikko_email.verification.routing import make_lookup
 from oikko_email.verification.smtp_fixture import FixtureServer, fixture_lookup
 from oikko_email.verification.smtp_probe import ProbeIdentity, SmtpProber
+
+logger = logging.getLogger(__name__)
+LISTED_RECHECK_S = 900
 
 
 def _truthy(name: str, default: str = "") -> bool:
@@ -44,7 +48,11 @@ class Services:
         self.identity = identity
         self.fixture = fixture
         self.pacer = pacer or self._make_pacer()
-        self.web = web_collector if web_collector is not None else (WebCollector() if web else None)
+        live = identity is not None and fixture is None  # never asks outside services in tests
+        from oikko_email.verification.second_opinion import from_environment
+
+        self.second_opinion = from_environment(os.environ) if live else None
+        self.web = web_collector if web_collector is not None else (_web(live) if web else None)
         self._memory_caches: dict[str, MemoryCache] = {}
         self._memory_patterns = MemoryPatternStore()
         self._lock = threading.Lock()
@@ -54,6 +62,7 @@ class Services:
         self._estimator = None
         self._measured: tuple[float, dict] | None = None
         self._untrusted: tuple[float, set[str]] | None = None
+        self._listed: tuple[float, str | None] | None = None
 
     def _make_pacer(self):
         pacing = PacingSettings(global_sessions=int(os.getenv("OIKKO_PROBE_CONCURRENCY", "8")))
@@ -101,9 +110,33 @@ class Services:
                 allow_private=True,
                 connect_timeout=2,
             )
-        if self.identity is not None:
+        if self.identity is not None and not self.probing_paused():
             return SmtpProber(self.identity)
         return None
+
+    def probing_paused(self) -> str | None:
+        """Why mail servers must not be asked now: the operator's switch, or our HELO or
+        MAIL FROM domain on a domain blocklist (checked at most every 15 minutes). Probing
+        from a listed domain gets refused and can spread the listing to the parent domain."""
+        if _truthy("OIKKO_PROBE_PAUSED"):
+            return "paused by the operator (OIKKO_PROBE_PAUSED)"
+        if self.identity is None or self.fixture is not None:
+            return None
+        with self._lock:
+            if self._listed and monotonic() - self._listed[0] < LISTED_RECHECK_S:
+                return self._listed[1]
+        from oikko_email.verification.identity import sender_domain_listing
+
+        try:
+            reason = sender_domain_listing(self.identity)
+        except Exception:  # a failed lookup must not stop the service; ask again soon
+            logger.exception("sender_listing_check_failed")
+            reason = None
+        with self._lock:
+            self._listed = (monotonic(), reason)
+        if reason:
+            logger.warning("probing_paused reason=%s", reason)
+        return reason
 
     def verifier(self, tenant: str, *, patient: bool = True) -> Verifier:
         """`patient=False` for queued work: a long wait for a mail server is handed back."""
@@ -142,11 +175,13 @@ class Services:
         """Suppression, attempt history and canary trust, when there is a database."""
         if self.store is None:
             return {}
+        from oikko_email.saas.evidence_store import published_evidence
         from oikko_email.saas.learning_store import ProviderDays
         from oikko_email.saas.suppression_store import SuppressionStore
         from oikko_email.saas.verification_store import AttemptStore
 
         return {
+            "catch_all_evidence": lambda address: published_evidence(self.store, address),
             "suppressed": SuppressionStore(self.store, tenant).suppressed,
             "history": AttemptStore(self.store, tenant).record,
             "untrusted_providers": self.untrusted_providers,
@@ -228,7 +263,12 @@ class Services:
                 web = StoredWeb(self.store, self.web, SuppressionStore(self.store).match)
         else:
             patterns, web = self._memory_patterns, self.web
-        return Finder(self.verifier(tenant, patient=patient), patterns=patterns, web=web)
+        return Finder(
+            self.verifier(tenant, patient=patient),
+            patterns=patterns,
+            web=web,
+            second_opinion=self.second_opinion,
+        )
 
     def health(self, max_age_s: float = 60) -> HealthReport:
         if self.fixture is not None:
@@ -254,3 +294,10 @@ class Services:
         from oikko_email.saas.verifier_store import UsageMeter
 
         return UsageMeter(self.store)
+
+
+def _web(live: bool) -> WebCollector:
+    from oikko_email.finder.web_archive import ArchiveCollector
+
+    archive = ArchiveCollector() if live and settings.get("finder.web_archive") else None
+    return WebCollector(archive=archive)

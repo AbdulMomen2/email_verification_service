@@ -147,3 +147,19 @@ def test_one_crash_does_not_end_the_run(setup, monkeypatch):
     monkeypatch.setattr(run, "_find_one", lambda i: 1 / 0 if i == 1 else real(i))
     assert len(run.find()) == 3
     assert [e["key"] for e in build().find()] == ["1"]  # still to do
+
+
+def test_more_workers_never_give_one_company_two_sessions_at_once(setup):
+    server, build, folder = setup
+    run = build()
+    run.workers = 4
+    assert len(run.find()) == 4
+    assert max(run.services.pacer.peak.values()) == 1
+
+
+def test_workers_are_capped(capsys):
+    from oikko_email.cli import main
+
+    with pytest.raises(SystemExit):
+        main(["prove", "finder", "people.csv", "--folder", "out", "--workers", "33"])
+    assert "--workers" in capsys.readouterr().err

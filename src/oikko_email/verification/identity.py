@@ -27,6 +27,14 @@ DNSBLS = {
     "bl.spamcop.net": "SpamCop",
 }
 LISTED_TEST = "2.0.0.127"  # 127.0.0.2, listed everywhere (RFC 5782)
+# Spamhaus ignores public DNS resolvers; its own public mirrors answer a server directly.
+DIRECT_MIRRORS = {
+    "zen.spamhaus.org": ("a.gns.spamhaus.org", "b.gns.spamhaus.org", "c.gns.spamhaus.org"),
+    "dbl.spamhaus.org": ("a.gns.spamhaus.org", "b.gns.spamhaus.org", "c.gns.spamhaus.org"),
+}
+# Lists of sending domains. A listed HELO or MAIL FROM domain gets our checks refused, and it
+# can spread to the parent domain that real campaigns send from.
+DOMAIN_LISTS = {"dbl.spamhaus.org": ("Spamhaus DBL", "dbltest.com")}
 SPAMHAUS_PBL = {"127.0.0.10", "127.0.0.11"}
 
 Query = Callable[[str, str], list[str]]
@@ -93,8 +101,10 @@ def check_health(
     query: Query | None = None,
     public_ip_query: Callable[[], str | None] | None = None,
     connect: Connect = default_connect,
+    direct: Callable[[str], Query | None] | None = None,
 ) -> HealthReport:
-    query = query or default_query
+    if query is None:
+        query, direct = default_query, direct or mirror_query
     checks: list[Check] = []
 
     if identity is None:
@@ -136,19 +146,71 @@ def check_health(
     else:
         checks.append(Check("public_ip", "pass", public_ip))
         checks.extend(_reverse_dns(public_ip, identity, query))
-        checks.extend(_blocklists(public_ip, query))
+        checks.extend(_blocklists(public_ip, query, direct))
+    if identity is not None:
+        checks.extend(_domain_blocklists(_identity_domains(identity), query, direct))
 
     ready = not any(check.status == "fail" for check in checks)
     return HealthReport(ready, public_ip, tuple(checks))
 
 
-def listed_on() -> str | None:
-    """Why probing should stop: this address is on a blocklist. None when it is clean."""
+def listed_on(identity: ProbeIdentity | None = None) -> str | None:
+    """Why probing should stop: this address, or the HELO or MAIL FROM domain, is on a
+    blocklist. None when they are clean."""
+    checks = []
+    if identity is not None:
+        checks += _domain_blocklists(_identity_domains(identity), default_query, mirror_query)
     ip = _public_ip()
-    if ip is None:
-        return None
-    listed = [c.detail for c in _blocklists(ip, default_query) if c.status in {"fail", "warn"}]
+    if ip is not None:
+        checks += _blocklists(ip, default_query, mirror_query)
+    listed = [c.detail for c in checks if c.status in {"fail", "warn"}]
     return listed[0] if listed else None
+
+
+def sender_domain_listing(identity: ProbeIdentity) -> str | None:
+    """The first domain blocklist entry for our HELO or MAIL FROM domain, or None."""
+    checks = _domain_blocklists(_identity_domains(identity), default_query, mirror_query)
+    listed = [check.detail for check in checks if check.status == "fail"]
+    return listed[0] if listed else None
+
+
+def _identity_domains(identity: ProbeIdentity) -> list[str]:
+    domains = [identity.helo.strip().strip("[]").lower()]
+    parsed = inspect_address(identity.mail_from)
+    if parsed.domain:
+        domains.append(parsed.domain.lower())
+    # IP literals ("[1.2.3.4]") are not domains.
+    return list(dict.fromkeys(d for d in domains if d and not d.replace(".", "").isdigit()
+                              and ":" not in d))  # fmt: skip
+
+
+def _domain_blocklists(
+    domains: list[str], query: Query, direct: Callable[[str], Query | None] | None = None
+) -> list[Check]:
+    checks = []
+    for zone, (label, test) in DOMAIN_LISTS.items():
+        for domain in domains:
+            try:
+                answers = query(f"{domain}.{zone}", "A")
+                silent = not answers and not query(f"{test}.{zone}", "A")
+                refused = any(a.startswith("127.255.255.") for a in answers)
+                # Public resolvers often get no answer from this list: always ask its servers.
+                if direct and (mirror := direct(zone)):
+                    answers = mirror(f"{domain}.{zone}", "A")
+                    silent = not answers and not mirror(f"{test}.{zone}", "A")
+                    refused = any(a.startswith("127.255.255.") for a in answers)
+            except DNSException:
+                checks.append(Check(f"dbl:{domain}", "unknown", f"{label} lookup failed"))
+                continue
+            if silent or refused:
+                checks.append(Check(f"dbl:{domain}", "unknown", f"{label} did not answer"))
+            elif answers:
+                checks.append(
+                    Check(f"dbl:{domain}", "fail", f"{domain} is listed on {label}: {answers[0]}")
+                )
+            else:
+                checks.append(Check(f"dbl:{domain}", "pass", f"{domain} not on {label}"))
+    return checks
 
 
 def _public_ip() -> str | None:
@@ -201,7 +263,41 @@ def _reverse_dns(ip: str, identity: ProbeIdentity | None, query: Query) -> list[
     return checks
 
 
-def _blocklists(ip: str, query: Query) -> list[Check]:
+def mirror_query(zone: str) -> Query | None:
+    """Ask a list's own public servers, for lists that ignore public resolvers. Its servers
+    do not always agree (a new listing spreads slowly), so every server that answers the
+    list's test entry is asked and their answers are combined: one listing is enough."""
+    test = {"zen.spamhaus.org": LISTED_TEST}.get(zone) or DOMAIN_LISTS.get(zone, ("", ""))[1]
+    live = []
+    for host in DIRECT_MIRRORS.get(zone, ()):
+        try:
+            servers = default_query(host, "A")
+        except DNSException:
+            continue
+        for server in servers:
+            try:
+                if not test or default_query(f"{test}.{zone}", "A", [server]):
+                    live.append(server)
+            except DNSException:
+                continue
+    if not live:
+        return None
+
+    def ask(name: str, kind: str) -> list[str]:
+        answers: list[str] = []
+        for server in live:
+            try:
+                answers += default_query(name, kind, [server])
+            except DNSException:
+                continue
+        return list(dict.fromkeys(answers))
+
+    return ask
+
+
+def _blocklists(
+    ip: str, query: Query, direct: Callable[[str], Query | None] | None = None
+) -> list[Check]:
     address = ip_address(ip)
     if address.version != 4:
         return [Check("blocklists", "unknown", "Blocklist checks run for IPv4 only")]
@@ -209,10 +305,10 @@ def _blocklists(ip: str, query: Query) -> list[Check]:
     checks = []
     for zone, label in DNSBLS.items():
         try:
-            answers = query(f"{reversed_ip}.{zone}", "A")
-            # "Not found" means clean only if the list answers us at all: every list has this
-            # test entry, and some ignore DNS servers they do not know.
-            silent = not answers and not query(f"{LISTED_TEST}.{zone}", "A")
+            answers, silent = _ask_list(query, reversed_ip, zone)
+            refused = any(answer.startswith("127.255.255.") for answer in answers)
+            if (silent or refused) and direct and (mirror := direct(zone)):
+                answers, silent = _ask_list(mirror, reversed_ip, zone)
         except DNSException:
             checks.append(Check(f"dnsbl:{zone}", "unknown", f"{label} lookup failed"))
             continue
@@ -237,3 +333,11 @@ def _blocklists(ip: str, query: Query) -> list[Check]:
         else:
             checks.append(Check(f"dnsbl:{zone}", "fail", f"Listed on {label}: {answers[0]}"))
     return checks
+
+
+def _ask_list(query: Query, reversed_ip: str, zone: str) -> tuple[list[str], bool]:
+    """The list's answers, and whether it is silent. "Not found" means clean only if the list
+    answers us at all: every list has the test entry, and some ignore DNS servers they do not
+    know."""
+    answers = query(f"{reversed_ip}.{zone}", "A")
+    return answers, not answers and not query(f"{LISTED_TEST}.{zone}", "A")
