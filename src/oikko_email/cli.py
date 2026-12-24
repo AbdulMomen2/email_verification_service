@@ -192,6 +192,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     report.add_argument("people", type=Path)
     report.add_argument("--answers", nargs="+", required=True, metavar="TOOL=FILE")
     report.add_argument("--truth", type=Path)
+    outcomes = commands.add_parser(
+        "outcomes", help="Learn from what happened to sent mail (Instantly)."
+    )
+    outcomes.add_argument("--key-file", type=Path, required=True, help="Instantly API key file.")
+    outcomes.add_argument("--tenant", required=True, help="Workspace the bounces belong to.")
+    key = commands.add_parser(
+        "answer-key", help="Replay ranking on confirmed addresses (a fixed test set)."
+    )
+    key.add_argument("file", type=Path, help="answer key (.jsonl), kept outside the repo")
+    key.add_argument("--min-top3", type=float, help="Fail below this share in the top 3.")
     bulk = commands.add_parser("verify-file", help="Generate email-only reports.")
     bulk.add_argument("input", type=Path)
     bulk.add_argument("--email-column", default="Official Business Email")
@@ -244,6 +254,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _benchmark(args)
         elif args.command == "scoreboard":
             return _scoreboard(args)
+        elif args.command == "outcomes":
+            return _outcomes(args)
+        elif args.command == "answer-key":
+            from oikko_email.proof import answer_key
+
+            report = answer_key.check(answer_key.read(args.file))
+            print(json.dumps(report, indent=2))
+            return 1 if args.min_top3 is not None and report["top3"] < args.min_top3 else 0
         elif args.command in {"find-email", "run-list"}:
             return _with_services(args)
         elif args.command == "suppression":
@@ -347,6 +365,35 @@ def _key(path: Path) -> str:
     if not key:
         raise ValueError(f"{path} is empty")
     return key
+
+
+def _outcomes(args) -> int:
+    import httpx
+
+    from oikko_email.proof.scoreboard import instantly_leads
+    from oikko_email.saas.send_results import apply, instantly_items
+    from oikko_email.saas.verifier_store import (
+        PostgresPatternStore,
+        PostgresSegmentStore,
+        PostgresVerifierCache,
+    )
+
+    store = _job_store()
+    if store is None:
+        raise ValueError("Set OIKKO_JOBS_DSN")
+    store.migrate()
+    with httpx.Client() as client:
+        items = list(instantly_items(instantly_leads(client, _key(args.key_file))))
+    counts = apply(
+        items,
+        patterns=PostgresPatternStore(store),
+        segments=PostgresSegmentStore(store),
+        bounces=lambda addresses: PostgresVerifierCache(store, args.tenant).add_bounces(
+            addresses, source="instantly"
+        ),
+    )
+    print(json.dumps(dict(counts), indent=2))
+    return 0
 
 
 def _scoreboard(args) -> int:

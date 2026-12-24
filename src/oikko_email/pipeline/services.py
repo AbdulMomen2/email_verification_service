@@ -55,6 +55,9 @@ class Services:
         self.web = web_collector if web_collector is not None else (_web(live) if web else None)
         self._memory_caches: dict[str, MemoryCache] = {}
         self._memory_patterns = MemoryPatternStore()
+        from oikko_email.finder.segments import MemorySegmentStore
+
+        self._memory_segments = MemorySegmentStore()
         self._lock = threading.Lock()
         self._health: tuple[float, HealthReport] | None = None
         self._routing = fixture_lookup if fixture else make_lookup()
@@ -256,18 +259,20 @@ class Services:
         if self.store is not None:
             from oikko_email.saas.evidence_store import StoredWeb
             from oikko_email.saas.suppression_store import SuppressionStore
-            from oikko_email.saas.verifier_store import PostgresPatternStore
+            from oikko_email.saas.verifier_store import PostgresPatternStore, PostgresSegmentStore
 
             patterns, web = PostgresPatternStore(self.store), None
+            segments = PostgresSegmentStore(self.store)
             if self.web is not None:
                 web = StoredWeb(self.store, self.web, SuppressionStore(self.store).match)
         else:
-            patterns, web = self._memory_patterns, self.web
+            patterns, web, segments = self._memory_patterns, self.web, self._memory_segments
         return Finder(
             self.verifier(tenant, patient=patient),
             patterns=patterns,
             web=web,
             second_opinion=self.second_opinion,
+            segments=segments,
         )
 
     def health(self, max_age_s: float = 60) -> HealthReport:

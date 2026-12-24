@@ -38,6 +38,14 @@ CREATE TABLE IF NOT EXISTS finder_observations (
     seen_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (domain, person)
 );
+-- Pattern totals per segment of people (finder/segments.py); no addresses.
+CREATE TABLE IF NOT EXISTS finder_segments (
+    segment text NOT NULL,
+    pattern text NOT NULL,
+    weight double precision NOT NULL DEFAULT 0,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (segment, pattern)
+);
 """
 
 

@@ -14,6 +14,7 @@ Strategy (as in Anymailfinder, Hunter and the open-source finders):
 """
 
 import re
+import threading
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
@@ -35,6 +36,7 @@ from oikko_email.finder.learn import (
 )
 from oikko_email.finder.names import NeedsLatinName, PersonName, parse_name
 from oikko_email.finder.patterns import Candidate, priors, rank_candidates, size_band
+from oikko_email.finder.segments import SegmentStore, blend, segment_key, weight_of
 from oikko_email.finder.web_evidence import Sighting, WebCollector, WebEvidence
 from oikko_email.verification.engine import DomainFacts, VerifierResult
 from oikko_email.verification.pacing import Deferred
@@ -137,9 +139,13 @@ class Finder:
         max_checks: int | None = None,
         web_base_url: dict[str, str] | None = None,
         second_opinion=None,
+        segments: SegmentStore | None = None,
     ) -> None:
-        """`second_opinion`: a `SecondOpinion` asked about catch-all candidates."""
+        """`second_opinion`: a `SecondOpinion` asked about catch-all candidates.
+        `segments`: pattern totals per segment of people, updated by confirmations."""
         self.second_opinion = second_opinion
+        self.segments = segments
+        self._current = threading.local()  # the segment of the person being found
         self.verifier = verifier
         self.patterns = patterns or MemoryPatternStore()
         self.web = web
@@ -216,15 +222,19 @@ class Finder:
                 known += observe(other, email, "customer_list")
         known += observe_labels({s.address: (s.label, s.last_seen_at) for s in seen if s.label})
         size = query.extra.get("company_size") or _size_from_title(query.extra.get("title"))
-        learned = learn(
-            known, priors(size, query.extra.get("industry"), query.extra.get("country"))
+        prior = priors(size, query.extra.get("industry"), query.extra.get("country"))
+        band = size if size in settings.get("finder.size_priors") else size_band(size)
+        self._current.segment = segment_key(
+            band, query.extra.get("title"), query.extra.get("country")
         )
+        if self.segments is not None:
+            prior = blend(prior, self.segments.counts(self._current.segment))
+        learned = learn(known, prior)
         if learned.people:
             note = f"{learned.top} fits {learned.top_people} of {learned.people} known addresses"
             if learned.replaced:
                 note += f"; it has replaced {learned.replaced}"
         else:
-            band = size if size in settings.get("finder.size_priors") else size_band(size)
             note = f"no known addresses; using patterns typical for {band} people"
         steps.append(Step("pattern_learning", Outcome.INFO, note))
 
@@ -393,10 +403,7 @@ class Finder:
                             _ms(started),
                         )
                     )
-                    if candidate.pattern != "other":
-                        self.patterns.record(
-                            domain, candidate.email, candidate.pattern, "verified_find"
-                        )
+                    self._confirmed(domain, candidate, "verified_find")
                     return _found(name, domain, candidate, result, tried, steps)
                 if result.status in {Status.UNKNOWN, Status.ACCEPT_ALL, Status.RISKY}:
                     unknown.append((candidate, result))
@@ -494,6 +501,15 @@ class Finder:
             result = replace(result, confidence=confidence, reasons=tuple(reasons))
         return _found(name, domain, best, result, [_tried(best, result)], steps)
 
+    def _confirmed(self, domain: str, candidate: Candidate, source: str) -> None:
+        """A confirmed address teaches its company's pattern and its segment's mix."""
+        if candidate.pattern == "other":
+            return
+        self.patterns.record(domain, candidate.email, candidate.pattern, source)
+        segment = getattr(self._current, "segment", None)
+        if self.segments is not None and segment:
+            self.segments.add(segment, candidate.pattern, weight_of(source))
+
     def _ask(self, candidates: Sequence[Candidate]) -> list[tuple[Candidate, Opinion]]:
         """The second opinion on each candidate, asked all at once."""
         if not candidates:
@@ -534,8 +550,7 @@ class Finder:
         tried.append(_tried(candidate, result))
         if result.status != Status.VALID:
             return None
-        if candidate.pattern != "other":
-            self.patterns.record(domain, candidate.email, candidate.pattern, "verified_find")
+        self._confirmed(domain, candidate, "verified_find")
         result = replace(result, reasons=tuple(dict.fromkeys([*result.reasons, opinion.reason])))
         return _found(name, domain, candidate, result, tried, steps)
 
@@ -550,7 +565,7 @@ class Finder:
         """Ask the second opinion about the best few candidates, and a few more if it confirms
         none. Exactly one confirmed is the answer; none or several leave ours in charge."""
         started = monotonic()
-        first = settings.get("finder.second_opinion_candidates")
+        first = _how_many(candidates)
         opinions = self._ask(candidates[:first])
         if not any(o.status == "verified" for _, o in opinions):
             opinions += self._ask(candidates[first : settings.get("finder.second_opinion_max")])
@@ -572,8 +587,7 @@ class Finder:
                 return None
         elif candidate.email != result.email:
             result = replace(result, email=candidate.email)  # the silent server is not asked again
-        if candidate.pattern != "other":
-            self.patterns.record(domain, candidate.email, candidate.pattern, "second_opinion")
+        self._confirmed(domain, candidate, "second_opinion")
         reasons = [r for r in result.reasons if not r.startswith(("measured_on", "score_is"))]
         return candidate, replace(
             result,
@@ -748,6 +762,21 @@ def _lineage(result: FindResult, seen: list[Sighting], known: list[Observation])
             }
         )
     return found
+
+
+def _how_many(candidates: Sequence[Candidate]) -> int:
+    """Second opinions to ask first: one when the top pattern is clearly ahead, else the
+    best few that together hold most of the probability."""
+    most = settings.get("finder.second_opinion_candidates")
+    if candidates and candidates[0].probability >= settings.get("finder.second_opinion_confident"):
+        return 1
+    covered, count = 0.0, 0
+    for candidate in candidates[:most]:
+        covered += candidate.probability
+        count += 1
+        if covered >= settings.get("finder.second_opinion_coverage") and count >= 2:
+            break
+    return max(1, count)
 
 
 def _raise_deferred(results: list[VerifierResult]) -> None:

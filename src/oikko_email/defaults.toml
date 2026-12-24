@@ -22,10 +22,12 @@ top_k_rejected = 6
 [inference]
 min_people = 3
 prior_strength_k = 3
+# A segment's own confirmations outweigh the size table after this many (finder/segments.py).
+segment_prior_strength = 25
 recency_half_life_months = 18
 [inference.source_weights]
 company_site = 1.0
-customer_delivery = 1.0
+customer_delivery = 1.5  # a delivered email: the strongest proof of an address and pattern
 customer_list = 1.0
 verified_find = 1.0
 press = 0.9
@@ -173,6 +175,10 @@ owner_size_band = "owner"
 # asked; exactly one confirmed is labelled valid with this confidence.
 second_opinion_candidates = 3
 second_opinion_max = 8  # asked when none of the first are confirmed
+# Spend second opinions where the guess is weak: a top pattern this likely is asked alone;
+# otherwise the best candidates up to this share of probability are asked (up to the 3 above).
+second_opinion_confident = 0.8
+second_opinion_coverage = 0.8
 second_opinion_confidence = 90
 # A title with one of these words is an office job ("Driver Manager", "Server Engineer").
 office_words = [

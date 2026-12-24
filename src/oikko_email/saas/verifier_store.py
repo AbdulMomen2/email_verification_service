@@ -234,6 +234,29 @@ class PostgresPatternStore:
             )
 
 
+class PostgresSegmentStore:
+    """Pattern totals per segment, shared by every workspace (finder/segments.py)."""
+
+    def __init__(self, store) -> None:
+        self.store = store
+
+    def counts(self, segment: str) -> dict[str, float]:
+        with self.store.connect() as connection:
+            rows = connection.execute(
+                "SELECT pattern, weight FROM finder_segments WHERE segment = %s", (segment,)
+            ).fetchall()
+        return {row["pattern"]: row["weight"] for row in rows}
+
+    def add(self, segment: str, pattern: str, weight: float = 1.0) -> None:
+        with self.store.connect() as connection:
+            connection.execute(
+                "INSERT INTO finder_segments (segment, pattern, weight) VALUES (%s, %s, %s)"
+                " ON CONFLICT (segment, pattern) DO UPDATE SET"
+                " weight = finder_segments.weight + EXCLUDED.weight, updated_at = now()",
+                (segment, pattern, weight),
+            )
+
+
 class UsageMeter:
     """Per-tenant daily counters: verifications, finds_valid, finds_attempted."""
 
