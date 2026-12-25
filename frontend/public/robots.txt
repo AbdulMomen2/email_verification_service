@@ -3,4 +3,19 @@ Allow: /
 Disallow: /api/
 Disallow: /mcp/
 
+# Search and AI crawlers are welcome to the public pages.
+User-agent: Googlebot
+User-agent: Bingbot
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: ChatGPT-User
+User-agent: ClaudeBot
+User-agent: Claude-SearchBot
+User-agent: PerplexityBot
+User-agent: Google-Extended
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /api/
+Disallow: /mcp/
+
 Sitemap: https://verify.oikkoai.com/sitemap.xml

@@ -118,6 +118,9 @@ function App() {
   }, [loadUser]);
 
   if (user === undefined) {
+    // At the root, the public page shows at once (it is also in the HTML); a signed-in
+    // visitor moves on to the app as soon as /me answers.
+    if (atRoot && !failed) return <Landing />;
     return failed
       ? <div className="flex h-dvh items-center justify-center"><Empty title="Oikko isn’t responding" action={<Button variant="primary" onClick={loadUser}>Try again</Button>}>{failed.message}</Empty></div>
       : <div className="flex h-dvh items-center justify-center"><Loading label="Opening your workspace…" /></div>;

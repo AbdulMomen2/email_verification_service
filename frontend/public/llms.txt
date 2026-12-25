@@ -1,0 +1,19 @@
+# Oikko
+
+> Oikko finds a person's work email and checks with their company's mail server that the mailbox exists, before you send. No email is ever sent. 100 free credits, then 1 credit per verified (valid) email; risky, unknown and invalid answers cost nothing.
+
+Oikko is two services that also work together: an email finder (a person's name and company in, their work email out) and an email verifier (an email in, a status out: valid, invalid, risky, accept-all or unknown). Every answer carries its evidence: the mail server's reply, the company website or archived pages where an address was published, and how the company's address pattern was learned. Where a company's server accepts every address, Oikko says so instead of calling a guess verified.
+
+Accounts are by invitation during the beta.
+
+## Use it
+
+- [Website and sign-up](https://verify.oikkoai.com/): upload a CSV or spreadsheet, find missing emails and verify every row.
+- REST API: `/api/v1/` (lists, single checks, exports), with an API key from the workspace settings.
+- MCP server for AI agents (Claude, ChatGPT and others): `https://verify.oikkoai.com/mcp/`, with the same API key.
+
+## Facts
+
+- Pricing: 100 free credits on sign-up; 1 credit per verified email; repeats of the same email in the same workspace are free for 30 days.
+- No email is sent to the people being checked.
+- Privacy and data removal: [privacy page](https://verify.oikkoai.com/privacy.html).
