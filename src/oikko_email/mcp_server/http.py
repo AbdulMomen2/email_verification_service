@@ -3,18 +3,25 @@
 import contextlib
 import hashlib
 import json
+import os
 import secrets
+
+import anyio
 
 from oikko_email.mcp_server.backends import CURRENT_TENANT, LocalBackend
 from oikko_email.mcp_server.server import build_server
+from oikko_email.saas.oauth_store import OAuthStore
 
 
 class BearerTenant:
-    """ASGI wrapper: resolve the bearer token to a tenant, then run the MCP app."""
+    """ASGI wrapper: resolve the bearer token (an API key or an OAuth access token) to a
+    tenant, then run the MCP app. Without one, answer 401 with the address of the protected
+    resource metadata (RFC 9728), which MCP clients follow to sign the user in."""
 
-    def __init__(self, app, tenants: dict[str, str]) -> None:
+    def __init__(self, app, tenants: dict[str, str], oauth=None) -> None:
         self.app = app
         self.tenants = tenants
+        self.oauth = OAuthStore(oauth) if oauth is not None else None
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -27,7 +34,13 @@ class BearerTenant:
             (name for key, name in self.tenants.items() if secrets.compare_digest(digest, key)),
             None,
         )
+        base = _base(scope, headers)
+        if token and tenant is None and self.oauth is not None:
+            tenant = await anyio.to_thread.run_sync(self.oauth.tenant_for, token, f"{base}/mcp")
         if not token or tenant is None:
+            challenge = (
+                f'Bearer resource_metadata="{base}/.well-known/oauth-protected-resource/mcp"'
+            )
             body = json.dumps({"detail": "Authentication required"}).encode()
             await send(
                 {
@@ -35,7 +48,7 @@ class BearerTenant:
                     "status": 401,
                     "headers": [
                         (b"content-type", b"application/json"),
-                        (b"www-authenticate", b"Bearer"),
+                        (b"www-authenticate", challenge.encode()),
                     ],
                 }
             )
@@ -48,10 +61,18 @@ class BearerTenant:
             CURRENT_TENANT.reset(reset)
 
 
-def mount_mcp(app, services, tenants: dict[str, str]) -> None:
+def _base(scope, headers: dict) -> str:
+    configured = os.getenv("OIKKO_PUBLIC_URL", "").rstrip("/")
+    if configured:
+        return configured
+    host = headers.get(b"host", b"localhost").decode("latin-1")
+    return f"{scope.get('scheme', 'https')}://{host}"
+
+
+def mount_mcp(app, services, tenants: dict[str, str], oauth=None) -> None:
     server = build_server(LocalBackend(services), http=True, mounted=True)
     inner = server.streamable_http_app()
-    app.mount("/mcp", BearerTenant(inner, tenants))
+    app.mount("/mcp", BearerTenant(inner, tenants, oauth))
     previous = app.router.lifespan_context
 
     @contextlib.asynccontextmanager

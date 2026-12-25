@@ -9,7 +9,9 @@ export function parseRoute(hash) {
 }
 
 // The site's root, where signed-out visitors see the public page.
-export const isRootHash = hash => ["", "#", "#/"].includes(hash || "");
+// Sections of the public page: /#faq or /#pricing open it there, not the sign-in form.
+export const PUBLIC_SECTIONS = ["demo", "steps", "agents", "pricing", "faq"];
+export const isRootHash = hash => ["", "#", "#/"].includes(hash || "") || PUBLIC_SECTIONS.includes((hash || "").replace(/^#\/?/, ""));
 
 export function withQuery(hash, patch) {
   const [path, search = ""] = (hash || "#/find").split("?");

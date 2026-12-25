@@ -21,7 +21,7 @@ def setup(store, tmp_path):  # noqa: F811
     with store.connect() as connection:
         connection.execute(
             "TRUNCATE verifier_domains, finder_observations, finder_domain_patterns,"
-            " email_evidence, web_crawls"
+            " email_evidence, web_crawls, finder_segments"
         )
     source = tmp_path / "people.csv"
     source.write_text(PEOPLE)

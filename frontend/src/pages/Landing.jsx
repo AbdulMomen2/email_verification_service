@@ -1,6 +1,6 @@
 import { BadgeCheck, Bot, Braces, BriefcaseBusiness, Check, CircleDollarSign, CirclePlay, FileSpreadsheet, Lock, MailCheck, Menu, MessageCircleQuestionMark, Search, Send, ShieldCheck, Sparkles, Terminal, Upload, Users, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { AskBox, AskLauncher } from "../ui/AskOikko.jsx";
+import { AskLauncher, FaqList } from "../ui/AskOikko.jsx";
 import { Brand } from "../ui/brands.jsx";
 import ProductDemo from "../ui/ProductDemo.jsx";
 import RequestForm from "../ui/RequestForm.jsx";
@@ -369,10 +369,17 @@ function Pricing() {
 function Questions() {
   return (
     <section id="faq" className="scroll-mt-20 px-5 py-20 sm:py-24">
-      <div className="mx-auto max-w-[1240px]">
-        <h2 className="text-balance text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-slate-950">Ask Oikko</h2>
-        <p className="mt-4 max-w-2xl text-lg text-slate-600">The questions people ask before they start, each answered with the screen or rule behind it. Anything else goes to a person.</p>
-        <div className="mt-10"><AskBox /></div>
+      <div className="mx-auto max-w-[1240px] lg:grid lg:grid-cols-[minmax(0,4fr)_minmax(0,8fr)] lg:gap-12">
+        <div className="lg:sticky lg:top-24 lg:self-start">
+          <h2 className="text-balance text-[clamp(28px,3.4vw,40px)] font-[560] leading-[1.1] tracking-[-0.02em] text-slate-950">Frequently asked questions</h2>
+          <p className="mt-4 text-lg text-slate-600">What people ask before they start, each answered with the screen or rule behind it.</p>
+          <div className="mt-8 rounded-2xl bg-slate-50 p-5 ring-1 ring-slate-200">
+            <p className="font-semibold text-slate-950">Not here?</p>
+            <p className="mt-1 text-sm text-slate-600">Ask in your own words. Questions this page can’t answer go to a person, and the answer comes by email.</p>
+            <button type="button" onClick={askOpen} className="mt-4 rounded-lg bg-slate-950 px-4 py-2 text-sm font-semibold text-white hover:bg-slate-800">Ask a question</button>
+          </div>
+        </div>
+        <div className="mt-10 lg:mt-0"><FaqList /></div>
       </div>
     </section>
   );
@@ -419,12 +426,16 @@ function Footer() {
           </div>
         ))}
       </div>
-      <p className="mx-auto mt-12 max-w-[1240px] border-t border-slate-200 pt-6 text-sm text-slate-500">© {new Date().getFullYear()} Oikko AI. Mailbox checks run from probe.oikkoaigrowth.com and never deliver a message.</p>
+      <p className="mx-auto mt-12 max-w-[1240px] border-t border-slate-200 pt-6 text-sm text-slate-500">© {new Date().getFullYear()} Oikko AI. Mailbox checks run from Oikko’s own checking servers and never deliver a message.</p>
     </footer>
   );
 }
 
 export default function Landing() {
+  useEffect(() => { // /#faq and the like: go to that section once the page is drawn
+    const target = window.location.hash.replace(/^#\/?/, "");
+    if (target) document.getElementById(target)?.scrollIntoView({ block: "start" });
+  }, []);
   return (
     <div className="landing min-h-dvh bg-white text-slate-900">
       <a href="#/" onClick={event => { event.preventDefault(); document.getElementById("landing-main")?.focus(); }} className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-white focus:px-4 focus:py-2">Skip to content</a>

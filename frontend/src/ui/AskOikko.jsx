@@ -24,7 +24,7 @@ function Shot({ name, alt }) {
 
 const Handshake = () => (
   <div className="space-y-2 rounded-lg bg-slate-950 p-4 font-mono text-[12.5px] leading-relaxed text-slate-200">
-    <p><span className="text-slate-500">Oikko</span> HELO probe.oikkoaigrowth.com</p>
+    <p><span className="text-slate-500">Oikko</span> HELO our checking server</p>
     <p><span className="text-slate-500">Oikko</span> RCPT TO: made-up-x7q2@acme.com</p>
     <p><span className="text-rose-300">Server 550</span> no such mailbox, so it answers honestly</p>
     <p><span className="text-slate-500">Oikko</span> RCPT TO: priya.nair@acme.com</p>
@@ -72,8 +72,8 @@ export const QUESTIONS = [
   { id: "files", q: "Which files can I upload?", keys: "file files upload csv excel xlsx json tsv sheet google sheets import columns format size", a: "CSV, TSV, Excel and JSON up to 64 MB. Name, company, website and email columns are found for you, and your own columns stay in the export.", Visual: Files },
   { id: "speed", q: "How long does a list take?", keys: "long time fast speed minutes hours quick wait progress eta finish", a: "Oikko shows an estimate before you start and a live finish time while it runs. In our sandbox a 304-row list finished in about 90 seconds; real lists depend on how quickly each company’s mail server answers.", Visual: () => <Shot name="progress" alt="A list running with live progress in Oikko" /> },
   { id: "find", q: "Can it find emails I don’t have?", keys: "find finder missing name company domain guess pattern discover lookup person", a: "Yes. Give a name and a company, website or domain. Oikko learns the company’s email pattern from public evidence, ranks the likely addresses and checks them with the mail server. It returns not found rather than guess.", Visual: () => <Shot name="find" alt="Oikko finding a person’s work email" /> },
-  { id: "agent", q: "Can my AI agent use Oikko?", keys: "ai agent mcp claude cursor chatgpt gemini windsurf n8n muse meta assistant api automation tool", a: "Yes. Oikko is an MCP server at https://verify.oikkoai.com/mcp/ with an API key per workspace. Claude, Cursor, Windsurf, Gemini CLI, n8n and Meta Muse can find, verify and run whole lists through it. ChatGPT needs an OAuth sign-in that comes next.", Visual: Agents },
-  { id: "muse", q: "How do I connect Meta Muse?", keys: "muse meta connector custom skill", a: "In a Muse chat, ask it to add a custom connector for the MCP server at https://verify.oikkoai.com/mcp/ that authenticates with the header Authorization: Bearer and your key. Enter the key in Muse’s secure prompt, not the chat, and save it as a skill so every chat can use it.", Visual: Agents },
+  { id: "agent", q: "Can my AI agent use Oikko?", keys: "ai agent mcp claude cursor chatgpt gemini windsurf n8n muse meta assistant api automation tool connector oauth", a: "Yes. Oikko is an MCP server at https://verify.oikkoai.com/mcp/. In Claude (web, desktop and Claude Code) and ChatGPT, add it as a custom connector and sign in with your Oikko account; no key to copy. Tools that take a key, such as Cursor, Windsurf, Gemini CLI, n8n and Meta Muse, use an API key from your workspace. Agents can find and verify emails and run whole lists.", Visual: Agents },
+  { id: "muse", q: "How do I connect Meta Muse or another tool that uses a key?", keys: "muse meta connector custom skill key header bearer", a: "Add a custom connector for the MCP server at https://verify.oikkoai.com/mcp/ that authenticates with the header Authorization: Bearer and your workspace’s API key. Enter the key in the tool’s secure prompt, not in a chat, and save it so every chat can use it.", Visual: Agents },
   { id: "privacy", q: "What happens to my data?", keys: "data privacy gdpr secure security safe store delete retention share sell lists", a: "Your lists stay in your workspace, are not shown to other customers and are deleted 30 days after they were added. Oikko uses no advertising or analytics cookies and never sells data. Anyone can ask to be removed.", Visual: () => <p className="flex items-center gap-2 rounded-lg bg-slate-50 p-3 text-sm text-slate-700 ring-1 ring-slate-200"><Lock className="size-4 shrink-0" aria-hidden="true" />Read the full <a className="font-medium text-brand-700 underline" href="/privacy.html">privacy page</a>.</p> },
   { id: "start", q: "How do I get started?", keys: "start begin sign up signup account register access invite trial try demo login", a: "Oikko is invite-only while it opens up. Ask for access with your work email and you get a workspace with 100 free credits. Meanwhile, the demo at the top of this page walks through the real app.", Visual: () => <RequestForm id="ask-access" size="sm" /> },
 ];
@@ -174,4 +174,38 @@ export function AskLauncher() {
       </button>
     </>
   );
+}
+
+// Every question with its answer in the page (crawlers and search engines read them all);
+// the first is open. The same list builds the FAQPage structured data at build time.
+export function FaqList() {
+  return (
+    <div className="divide-y divide-slate-200 rounded-2xl ring-1 ring-slate-200">
+      {QUESTIONS.map((question, index) => (
+        <details key={question.id} id={`faq-${question.id}`} open={index === 0} className="group bg-white first:rounded-t-2xl last:rounded-b-2xl">
+          <summary className="flex cursor-pointer list-none items-start gap-3 px-5 py-4 text-[17px] font-semibold text-slate-950 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+            <MessageCircleQuestionMark className="mt-1 size-5 shrink-0 text-brand-600" aria-hidden="true" />
+            <h3 className="flex-1">{question.q}</h3>
+            <span aria-hidden="true" className="mt-0.5 text-xl leading-none text-slate-400 transition-transform group-open:rotate-45">+</span>
+          </summary>
+          <div className="px-5 pb-5 pl-13">
+            <p className="leading-relaxed text-slate-700">{question.a}</p>
+            <div className="mt-4"><question.Visual /></div>
+          </div>
+        </details>
+      ))}
+    </div>
+  );
+}
+
+export function faqStructuredData() {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: QUESTIONS.map(question => ({
+      "@type": "Question",
+      name: question.q,
+      acceptedAnswer: { "@type": "Answer", text: question.a },
+    })),
+  };
 }

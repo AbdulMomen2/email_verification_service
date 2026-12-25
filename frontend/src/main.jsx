@@ -1,7 +1,7 @@
 import { Component, lazy, StrictMode, Suspense, useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "./lib/api.js";
-import { isRootHash, parseRoute, useRoute } from "./lib/router.js";
+import { isRootHash, parseRoute, PUBLIC_SECTIONS, useRoute } from "./lib/router.js";
 import Auth from "./pages/Auth.jsx";
 const Admin = lazy(() => import("./pages/Admin.jsx"));
 const CampaignDetail = lazy(() => import("./pages/CampaignDetail.jsx"));
@@ -83,7 +83,9 @@ function App() {
 
   // Signed-out visitors at the root see the public page; any other address asks them to sign in.
   const atRoot = isRootHash(window.location.hash);
-  const publicPage = user === null && atRoot && !expired;
+  // A section link (/#faq, /#pricing) shows the public page to everyone.
+  const section = PUBLIC_SECTIONS.includes(window.location.hash.replace(/^#\/?/, ""));
+  const publicPage = atRoot && !expired && (user === null || section);
 
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark && !publicPage);

@@ -85,10 +85,12 @@ def create_app(
         app.include_router(create_services_router(services, jobs_router.identity, prefix="/api/v1"))
         for number in range(list_workers):
             start_list_worker(ListStore(jobs), services, f"api-{number}")
-        if tenants:
-            from oikko_email.mcp_server.http import mount_mcp
+        from oikko_email.api.oauth import create_oauth_router
+        from oikko_email.mcp_server.http import mount_mcp
 
-            mount_mcp(app, services, tenants)
+        # MCP accepts API keys and OAuth tokens (Claude, ChatGPT and other connectors).
+        app.include_router(create_oauth_router(jobs))
+        mount_mcp(app, services, tenants or {}, oauth=jobs)
         if local_workspace_setup:
             app.include_router(
                 create_local_workspace_router(jobs, security_credentials.union(tenants or {}))
@@ -136,10 +138,11 @@ def create_app(
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["X-Frame-Options"] = "DENY"
-        response.headers["Content-Security-Policy"] = (
+        response.headers.setdefault(  # a page may set a stricter or more specific one
+            "Content-Security-Policy",
             "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             "connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; "
-            "frame-ancestors 'none'; form-action 'self'"
+            "frame-ancestors 'none'; form-action 'self'",
         )
         if request.url.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"

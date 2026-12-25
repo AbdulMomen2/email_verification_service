@@ -126,3 +126,9 @@ test("questions find the answer people mean", async () => {
   assert.equal(bestMatch(questions, "how do I")?.id, undefined);
   assert.equal(bestMatch(questions, "weather in Paris"), null);
 });
+
+test("public page sections are part of the public page", async () => {
+  const { isRootHash } = await import("./router.js");
+  for (const hash of ["", "#", "#/", "#faq", "#/pricing"]) assert.equal(isRootHash(hash), true, hash);
+  for (const hash of ["#/find", "#/login", "#nope"]) assert.equal(isRootHash(hash), false, hash);
+});

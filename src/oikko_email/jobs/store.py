@@ -156,6 +156,7 @@ class JobStore:
         from oikko_email.saas.idempotency import MIGRATION as REQUESTS_MIGRATION
         from oikko_email.saas.learning_store import MIGRATION as LEARNING_MIGRATION
         from oikko_email.saas.limits_store import MIGRATION as LIMITS_MIGRATION
+        from oikko_email.saas.oauth_store import MIGRATION as OAUTH_MIGRATION
         from oikko_email.saas.operator_store import MIGRATION as OPERATOR_MIGRATION
         from oikko_email.saas.pacing_store import MIGRATION as PACING_MIGRATION
         from oikko_email.saas.schema import MIGRATION as APP_MIGRATION
@@ -190,6 +191,7 @@ class JobStore:
             connection.execute(SHARED_MIGRATION)
             connection.execute(LIMITS_MIGRATION)
             connection.execute(OPERATOR_MIGRATION)
+            connection.execute(OAUTH_MIGRATION)
             connection.execute(RATE_MIGRATION)
             connection.execute(REQUESTS_MIGRATION)
             connection.execute(LIST_WEBHOOK_MIGRATION)
