@@ -57,7 +57,24 @@ worker.
 To use a hosted Oikko from a local client, proxy to it:
 `OIKKO_API_KEY=... oikko-email mcp --api-url https://oikko.example.com`.
 
-## Remote (Streamable HTTP)
+## Remote with sign-in (OAuth): claude.ai, Claude Desktop, ChatGPT
+
+The server at `https://verify.oikkoai.com/mcp/` supports OAuth 2.1 as MCP clients expect:
+protected resource metadata (RFC 9728, named in the 401), authorization server metadata
+(RFC 8414), dynamic client registration (RFC 7591), authorization code with PKCE S256, and
+`iss` in the redirect (RFC 9207). Access tokens last an hour and are bound to the workspace
+of the person who approved; refresh tokens rotate.
+
+- **Claude** (claude.ai, Desktop, mobile): Settings → Connectors → Add custom connector →
+  URL `https://verify.oikkoai.com/mcp/` → Connect → sign in with the Oikko account → Allow.
+- **ChatGPT**: Settings → Connectors (developer mode) → Create → the same URL, OAuth.
+- **Claude Code**: `claude mcp add --transport http oikko https://verify.oikkoai.com/mcp/`,
+  then `/mcp` → Authenticate.
+
+Return addresses must be HTTPS, or `http://localhost` / `127.0.0.1` for desktop and CLI
+clients. Set `OIKKO_PUBLIC_URL` to the public address when a proxy changes the host.
+
+## Remote with an API key (Streamable HTTP)
 
 The API mounts the server at `https://<host>/mcp/` when API tokens are
 configured (`OIKKO_JOB_TOKENS`). Clients send `Authorization: Bearer <API key>`;
